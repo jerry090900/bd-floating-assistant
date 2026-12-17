@@ -1,33 +1,71 @@
 import {
   addFloatingEventListener,
   FLOATING_EVENTS,
-  FloatingAskEvent,
-  FloatingSpeakEvent,
   floatingBridge,
+  isFloatingNativeAvailable,
+  type FloatingAskEvent,
+  type FloatingRememberEvent,
+  type FloatingSpeakEvent,
+  type FloatingVoiceErrorEvent,
 } from './bridge';
-import { createMockAdapter, MockFloatingAdapter } from './mockAdapter';
+import { composeSystemPrompt } from './apiClient';
+import { friendlyErrorMessage, isAbortError } from './errors';
 import { useFloatingStore } from './floatingStore';
-import type { FloatingHostAdapter } from './types';
+import { createNativeAdapter } from './nativeAdapter';
+import {
+  cycleFavoriteModel,
+  normalizeSettings,
+  validateSettings,
+} from './settings';
+import {
+  hydrateFloatingStore,
+  persistHistory,
+  persistNotes,
+  persistSettings,
+} from './storage';
+import type {
+  FloatingAskChunkListener,
+  FloatingHostAdapter,
+  FloatingPlaybackProgress,
+} from './types';
 
 /**
  * BD-AI MERGE HOOK — host adapter.
  *
- * In this standalone app the adapter is the mock. When you copy this module
- * into BD-ai, replace these methods:
- *
- *   onAsk  -> capabilityRouter.ts / providerStore.ts
- *   onSpeak -> kokoroTts.ts (af_bella default; af_nicole removed;
- *              zero Android system TTS fallback)
- *   onStop -> ttsPlayerStore.ts
- *   onClose / onOpenMainApp -> BD-ai navigation + cleanup
+ * In this standalone app the adapter streams from an OpenAI-compatible API
+ * and speaks with Android system TTS. When you copy this module into BD-ai,
+ * replace `createBdAiAdapter` with the BD-ai adapter (see
+ * MERGE_INTO_BD_AI.md).
  */
 export function createBdAiAdapter(): FloatingHostAdapter {
-  return createMockAdapter();
+  return createNativeAdapter();
 }
 
 export interface FloatingHostConnection {
   adapter: FloatingHostAdapter;
   disconnect(): void;
+}
+
+function canSpeak(adapter: FloatingHostAdapter): boolean {
+  const candidate = adapter as FloatingHostAdapter & {
+    isSpeaking?: () => boolean;
+  };
+  return (
+    typeof candidate.isSpeaking === 'function' && candidate.isSpeaking()
+  );
+}
+
+function makeId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function buildRememberNote(prompt: string, reply: string): string {
+  const cleanPrompt = prompt.replace(/\s+/g, ' ').trim().slice(0, 160);
+  const cleanReply = reply.replace(/\s+/g, ' ').trim().slice(0, 420);
+  if (cleanPrompt && cleanReply) {
+    return `Q: ${cleanPrompt} — A: ${cleanReply}`;
+  }
+  return cleanReply || cleanPrompt;
 }
 
 /** Connect the native overlay events to the host adapter. */
@@ -40,12 +78,17 @@ export function connectFloatingHost(
   let activeAskId: string | null = null;
   let speaking = false;
 
-  const isSpeakingNow = (): boolean => {
-    const maybeMock = adapter as Partial<MockFloatingAdapter>;
-    return (
-      speaking ||
-      (typeof maybeMock.isSpeaking === 'function' && maybeMock.isSpeaking())
-    );
+  const setBubbleState = (state: 'idle' | 'thinking' | 'speaking'): void => {
+    store.getState().setBubbleState(state);
+    if (isFloatingNativeAvailable()) {
+      floatingBridge.setBubbleState(state);
+    }
+  };
+
+  const showStatus = (message: string, isError = false): void => {
+    if (isFloatingNativeAvailable()) {
+      floatingBridge.showStatus(message, isError);
+    }
   };
 
   const startSpeaking = (requestId: string, text: string): void => {
@@ -55,10 +98,10 @@ export function connectFloatingHost(
     }
     speaking = true;
     speakingRequestId = requestId;
-    store.getState().setThinking(false);
+    setBubbleState('speaking');
     Promise.resolve()
       .then(() =>
-        adapter.onSpeak(trimmed, progress => {
+        adapter.onSpeak(trimmed, (progress: FloatingPlaybackProgress) => {
           if (speakingRequestId !== requestId) {
             return;
           }
@@ -71,6 +114,12 @@ export function connectFloatingHost(
           speaking = false;
           speakingRequestId = null;
           floatingBridge.sendPlaybackStopped(requestId);
+          const playback = store.getState().playback;
+          store.getState().setPlayback({ ...playback, playing: false });
+          if (store.getState().bubbleState === 'speaking') {
+            setBubbleState('idle');
+          }
+          store.getState().setStatusMessage('Speech finished.');
         }
       })
       .catch(error => {
@@ -78,61 +127,157 @@ export function connectFloatingHost(
           speaking = false;
           speakingRequestId = null;
           floatingBridge.sendPlaybackStopped(requestId);
+          if (store.getState().bubbleState === 'speaking') {
+            setBubbleState('idle');
+          }
         }
-        store.getState().setStatusMessage(
-          `Speech failed: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
+        const message = friendlyErrorMessage(error);
+        store.getState().setStatusMessage(`Speech failed: ${message}`);
+        showStatus(`Speech failed: ${message}`, true);
       });
   };
 
   const stopSpeaking = (): void => {
     const requestId = speakingRequestId ?? activeAskId ?? '';
-    adapter.onStop();
+    const wasSpeaking = speaking || canSpeak(adapter);
+    if (wasSpeaking) {
+      if (typeof adapter.onStopSpeak === 'function') {
+        adapter.onStopSpeak();
+      } else {
+        adapter.onStop();
+      }
+    }
     speaking = false;
     speakingRequestId = null;
     const playback = store.getState().playback;
     store.getState().setPlayback({ ...playback, playing: false });
-    floatingBridge.sendPlaybackStopped(requestId);
+    if (store.getState().bubbleState === 'speaking') {
+      setBubbleState('idle');
+    }
+    if (wasSpeaking) {
+      floatingBridge.sendPlaybackStopped(requestId);
+    }
   };
+
+  // Load saved settings, notes and history once.
+  hydrateFloatingStore().then(() => {
+    if (isFloatingNativeAvailable()) {
+      floatingBridge.setModelLabel(store.getState().settings.model);
+    }
+  });
 
   subscriptions.push(
     addFloatingEventListener<FloatingAskEvent>(
       FLOATING_EVENTS.ask,
       event => {
         const requestId = event?.requestId ?? '';
-        const prompt = event?.prompt ?? '';
+        const prompt = (event?.prompt ?? '').trim();
+        if (!prompt) {
+          return;
+        }
+        if (activeAskId && activeAskId !== requestId) {
+          adapter.onStopAsk?.();
+        }
+        stopSpeaking();
+
+        const state = store.getState();
+        const history = state.messages.map(message => ({
+          role: message.role,
+          content: message.content,
+        }));
+        const settings = normalizeSettings(state.settings);
+        const systemPrompt = composeSystemPrompt(
+          settings.systemPrompt,
+          state.notes,
+        );
+        const validation = validateSettings(settings);
+
         activeAskId = requestId;
-        store.getState().setThinking(true);
-        store.getState().setStatusMessage('Answering your question…');
+        store.getState().beginAsk(prompt);
+        setBubbleState('thinking');
+
+        if (validation) {
+          activeAskId = null;
+          store.getState().failAsk(validation.message);
+          setBubbleState('idle');
+          store.getState().setStatusMessage(validation.message);
+          if (isFloatingNativeAvailable()) {
+            floatingBridge.sendAskFailed(requestId, validation.message);
+          }
+          return;
+        }
+
+        let accumulated = '';
+        const onChunk: FloatingAskChunkListener = chunk => {
+          if (activeAskId !== requestId || !chunk) {
+            return;
+          }
+          accumulated += chunk;
+          store.getState().appendStreamChunk(accumulated);
+          if (isFloatingNativeAvailable()) {
+            floatingBridge.sendStreamChunk(requestId, accumulated);
+          }
+        };
+
         Promise.resolve()
-          .then(() => adapter.onAsk(prompt))
+          .then(() =>
+            adapter.onAsk(prompt, onChunk, { history, systemPrompt }),
+          )
           .then(reply => {
             if (activeAskId !== requestId) {
               return;
             }
-            store.getState().setReply(reply);
+            activeAskId = null;
+            const finalReply = (
+              reply && reply.trim().length > 0 ? reply : accumulated
+            ).trim();
+            if (!finalReply) {
+              const message =
+                'The model returned an empty reply. Try again or check the model name.';
+              store.getState().failAsk(message);
+              setBubbleState('idle');
+              store.getState().setStatusMessage(message);
+              persistHistory(store.getState().messages).catch(() => undefined);
+              if (isFloatingNativeAvailable()) {
+                floatingBridge.sendAskFailed(requestId, message);
+              }
+              return;
+            }
+            store.getState().completeAsk(finalReply);
+            setBubbleState('idle');
             store.getState().setStatusMessage('Reply ready.');
-            store.getState().setPlayback({
-              elapsedSec: 0,
-              durationSec: 0,
-              playing: false,
-            });
-            floatingBridge.sendReply(requestId, reply);
+            persistHistory(store.getState().messages).catch(() => undefined);
+            if (isFloatingNativeAvailable()) {
+              floatingBridge.sendReply(requestId, finalReply);
+            }
           })
           .catch(error => {
             if (activeAskId !== requestId) {
               return;
             }
-            const message =
-              error instanceof Error ? error.message : 'Unknown error';
-            store.getState().setThinking(false);
-            store.getState().setStatusMessage(`Could not answer: ${message}`);
-            floatingBridge.sendAskFailed(
-              requestId,
-              `Could not get a reply: ${message}`,
+            activeAskId = null;
+            if (isAbortError(error) && accumulated.trim()) {
+              const partial = accumulated.trim();
+              store.getState().completeAsk(partial);
+              setBubbleState('idle');
+              store.getState().setStatusMessage('Stopped.');
+              persistHistory(store.getState().messages).catch(() => undefined);
+              if (isFloatingNativeAvailable()) {
+                floatingBridge.sendReply(requestId, partial);
+              }
+              return;
+            }
+            const aborted = isAbortError(error);
+            const message = aborted ? 'Stopped.' : friendlyErrorMessage(error);
+            store.getState().failAsk(message);
+            setBubbleState('idle');
+            store.getState().setStatusMessage(
+              aborted ? 'Stopped.' : `Could not answer: ${message}`,
             );
+            persistHistory(store.getState().messages).catch(() => undefined);
+            if (isFloatingNativeAvailable()) {
+              floatingBridge.sendAskFailed(requestId, message);
+            }
           });
       },
     ),
@@ -143,7 +288,7 @@ export function connectFloatingHost(
       FLOATING_EVENTS.toggleSpeak,
       event => {
         const requestId = event?.requestId ?? '';
-        if (isSpeakingNow()) {
+        if (speaking || canSpeak(adapter)) {
           stopSpeaking();
           return;
         }
@@ -157,10 +302,8 @@ export function connectFloatingHost(
       FLOATING_EVENTS.speak,
       event => {
         const requestId = event?.requestId ?? '';
-        if (isSpeakingNow()) {
-          adapter.onStop();
-          speaking = false;
-          speakingRequestId = null;
+        if (speaking || canSpeak(adapter)) {
+          stopSpeaking();
         }
         startSpeaking(requestId, event?.text ?? '');
       },
@@ -172,6 +315,38 @@ export function connectFloatingHost(
       FLOATING_EVENTS.stop,
       () => {
         stopSpeaking();
+        if (activeAskId) {
+          if (typeof adapter.onStopAsk === 'function') {
+            adapter.onStopAsk();
+          } else {
+            adapter.onStop();
+          }
+        }
+      },
+    ),
+  );
+
+  const clearConversationEverywhere = (message: string): void => {
+    if (activeAskId) {
+      activeAskId = null;
+      if (typeof adapter.onStopAsk === 'function') {
+        adapter.onStopAsk();
+      } else {
+        adapter.onStop();
+      }
+    }
+    stopSpeaking();
+    store.getState().resetConversation();
+    setBubbleState('idle');
+    persistHistory([]).catch(() => undefined);
+    store.getState().setStatusMessage(message);
+  };
+
+  subscriptions.push(
+    addFloatingEventListener<Record<string, never>>(
+      FLOATING_EVENTS.newChat,
+      () => {
+        clearConversationEverywhere('New chat started.');
       },
     ),
   );
@@ -180,11 +355,14 @@ export function connectFloatingHost(
     addFloatingEventListener<Record<string, never>>(
       FLOATING_EVENTS.close,
       () => {
+        if (activeAskId) {
+          activeAskId = null;
+        }
         adapter.onStop();
         speaking = false;
         speakingRequestId = null;
-        activeAskId = null;
         store.getState().resetConversation();
+        persistHistory([]).catch(() => undefined);
         store.getState().setStatusMessage('Floating assistant stopped.');
         adapter.onClose();
       },
@@ -200,6 +378,89 @@ export function connectFloatingHost(
     ),
   );
 
+  subscriptions.push(
+    addFloatingEventListener<Record<string, never>>(
+      FLOATING_EVENTS.paste,
+      () => {
+        (async () => {
+          let text = '';
+          try {
+            text = (await floatingBridge.readClipboard()) ?? '';
+          } catch {
+            text = '';
+          }
+          const clean = text.trim().slice(0, 4000);
+          if (!clean) {
+            const message = 'Clipboard is empty or blocked by Android.';
+            store.getState().setStatusMessage(message);
+            showStatus(message, true);
+            return;
+          }
+          if (isFloatingNativeAvailable()) {
+            floatingBridge.submitPrompt(clean);
+          }
+        })().catch(() => undefined);
+      },
+    ),
+  );
+
+  subscriptions.push(
+    addFloatingEventListener<Record<string, never>>(
+      FLOATING_EVENTS.cycleModel,
+      () => {
+        const current = store.getState().settings;
+        if (current.favoriteModels.length === 0) {
+          showStatus('No favorite models saved. Add them in the app.', false);
+          return;
+        }
+        const next = cycleFavoriteModel(
+          current.model,
+          current.favoriteModels,
+        );
+        const updated = normalizeSettings({ ...current, model: next });
+        store.getState().setSettings(updated);
+        persistSettings(updated).catch(() => undefined);
+        if (isFloatingNativeAvailable()) {
+          floatingBridge.setModelLabel(next);
+          floatingBridge.showStatus(`Model: ${next}`, false);
+        }
+        store.getState().setStatusMessage(`Model: ${next}`);
+      },
+    ),
+  );
+
+  subscriptions.push(
+    addFloatingEventListener<FloatingRememberEvent>(
+      FLOATING_EVENTS.remember,
+      event => {
+        const note = buildRememberNote(
+          event?.prompt ?? '',
+          event?.reply ?? '',
+        );
+        if (!note) {
+          showStatus('Nothing to remember yet.', true);
+          return;
+        }
+        store.getState().addNote(note);
+        persistNotes(store.getState().notes).catch(() => undefined);
+        showStatus('Saved to notes.', false);
+        store.getState().setStatusMessage('Saved to notes.');
+      },
+    ),
+  );
+
+  subscriptions.push(
+    addFloatingEventListener<FloatingVoiceErrorEvent>(
+      FLOATING_EVENTS.voiceError,
+      event => {
+        const message = event?.message?.trim();
+        if (message) {
+          store.getState().setStatusMessage(`Voice input: ${message}`);
+        }
+      },
+    ),
+  );
+
   return {
     adapter,
     disconnect(): void {
@@ -208,3 +469,6 @@ export function connectFloatingHost(
     },
   };
 }
+
+// Keep makeId referenced for future host-side message ids in custom adapters.
+export const createFloatingRequestId = (): string => makeId('floating');
