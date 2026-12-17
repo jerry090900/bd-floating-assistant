@@ -695,7 +695,7 @@ class FloatingAssistantService :
     }
   }
 
-  override fun onNewChat() {
+  override fun onQuickNewChat() {
     hideQuickMenu()
     performNewChat()
   }
