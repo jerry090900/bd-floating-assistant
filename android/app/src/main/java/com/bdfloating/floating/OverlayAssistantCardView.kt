@@ -405,7 +405,7 @@ class OverlayAssistantCardView(
 
           override fun updateDrawState(ds: TextPaint) {
             ds.color = palette.primary
-            ds.isUnderline = true
+            ds.isUnderlineText = true
           }
         },
         start,
