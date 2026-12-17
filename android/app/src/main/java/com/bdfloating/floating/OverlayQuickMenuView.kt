@@ -78,50 +78,46 @@ class OverlayQuickMenuView(
       setStroke(dp(1), strokeColor)
     }
 
-  private fun addRow(context: Context, label: String, colorRole: Int, action: () -> Unit) {
+  private fun addRow(context: Context, label: String, kind: Int, onClick: () -> Unit) {
     val row = TextView(context).apply {
       text = label
-      textSize = 14f
-      setTypeface(typeface, Typeface.BOLD)
       gravity = Gravity.CENTER_VERTICAL
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+      setTypeface(typeface, if (kind == ROW_TEXT) Typeface.NORMAL else Typeface.BOLD)
+      setPadding(dp(10), dp(10), dp(10), dp(10))
+      minHeight = dp(44)
       isClickable = true
       isFocusable = true
-      setPadding(dp(14), dp(10), dp(14), dp(10))
-      setLineSpacing(0f, 1.1f)
-      minimumHeight = dp(42)
-      setOnClickListener {
-        action()
-      }
+      setOnClickListener { onClick() }
     }
-    row.background = GradientDrawable().apply {
-      shape = GradientDrawable.RECTANGLE
-      cornerRadius = dp(10).toFloat()
-      setColor(android.graphics.Color.TRANSPARENT)
-    }
-    val params = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-      topMargin = dp(2)
-    }
-    actionButtons.add(row to colorRole)
-    addView(row, params)
+    actionButtons.add(row to kind)
+    addView(
+      row,
+      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+        topMargin = dp(2)
+      },
+    )
   }
 
   fun applyPalette(newPalette: FloatingAssistantPalette) {
     palette = newPalette
-    background = rounded(dp(16), palette.surface, palette.border)
+    setBackground(rounded(dp(14), palette.surface, palette.border))
     titleView.setTextColor(palette.textMuted)
-    actionButtons.forEach { (row, role) ->
-      val color = when (role) {
-        ROW_PRIMARY -> palette.primary
-        ROW_ERROR -> palette.error
-        else -> palette.text
-      }
-      row.setTextColor(color)
+    actionButtons.forEach { (row, kind) ->
+      row.background = rounded(dp(10), palette.surfaceLight, palette.borderLight)
+      row.setTextColor(
+        when (kind) {
+          ROW_PRIMARY -> palette.primary
+          ROW_ERROR -> palette.error
+          else -> palette.text
+        },
+      )
     }
   }
 
-  companion object {
-    private const val ROW_PRIMARY = 1
-    private const val ROW_ERROR = 2
-    private const val ROW_TEXT = 3
+  private companion object {
+    const val ROW_TEXT = 0
+    const val ROW_ERROR = 1
+    const val ROW_PRIMARY = 2
   }
 }
