@@ -1,0 +1,148 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    name: Build arm64-v8a debug-signed APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      NDK_VERSION: 27.1.12297006
+      CMAKE_VERSION: 3.22.1
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+
+      - name: Cache Gradle, NDK and CMake
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
+            ${{ env.ANDROID_HOME }}/cmake/${{ env.CMAKE_VERSION }}
+          key: ${{ runner.os }}-android-${{ env.NDK_VERSION }}-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties', 'package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-android-${{ env.NDK_VERSION }}-
+
+      - name: Install Android SDK packages (3 attempts)
+        run: |
+          set -e
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+          fi
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found under $ANDROID_HOME"
+            exit 1
+          fi
+          echo "Using sdkmanager: $SDKMANAGER"
+
+          pkgs=()
+          [ -d "$ANDROID_HOME/platforms/android-36" ] || pkgs+=("platforms;android-36")
+          [ -d "$ANDROID_HOME/build-tools/36.0.0" ] || pkgs+=("build-tools;36.0.0")
+          [ -d "$ANDROID_HOME/platform-tools" ] || pkgs+=("platform-tools")
+          [ -d "$ANDROID_HOME/ndk/${NDK_VERSION}" ] || pkgs+=("ndk;${NDK_VERSION}")
+          [ -d "$ANDROID_HOME/cmake/${CMAKE_VERSION}" ] || pkgs+=("cmake;${CMAKE_VERSION}")
+
+          if [ "${#pkgs[@]}" -eq 0 ]; then
+            echo "All required SDK packages are already installed."
+            exit 0
+          fi
+          echo "Installing: ${pkgs[*]}"
+
+          # Accept licenses. `yes` closes early, so disable pipefail around it.
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null 2>&1 || true
+
+          installed=0
+          for attempt in 1 2 3; do
+            echo "sdkmanager attempt $attempt of 3"
+            set +o pipefail
+            if yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install "${pkgs[@]}"; then
+              installed=1
+              break
+            fi
+            echo "sdkmanager attempt $attempt failed; cleaning partial downloads and retrying."
+            rm -rf "$ANDROID_HOME/ndk/${NDK_VERSION}.tmp" 2>/dev/null || true
+            sleep 5
+          done
+          if [ "$installed" -ne 1 ]; then
+            echo "sdkmanager failed after 3 attempts"
+            exit 1
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.0.0'
+
+      - name: Install npm dependencies
+        run: npm install --no-audit --no-fund --package-lock=false
+
+      - name: TypeScript check
+        run: npm run typecheck
+
+      - name: ESLint
+        run: npm run lint
+
+      - name: Jest tests
+        run: npm test
+
+      - name: Create local debug keystore
+        run: |
+          if [ ! -f android/app/debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore android/app/debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Build release APK (debug-signed, arm64-v8a)
+        working-directory: android
+        run: gradle assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a
+
+      - name: Prepare APK artifact
+        run: |
+          ls -lh android/app/build/outputs/apk/release/
+          mkdir -p artifact
+          cp android/app/build/outputs/apk/release/app-release.apk artifact/bd-floating-assistant-arm64-v8a.apk
+          sha256sum artifact/bd-floating-assistant-arm64-v8a.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: bd-floating-assistant-apk
+          path: artifact/bd-floating-assistant-arm64-v8a.apk
+          if-no-files-found: error
+          retention-days: 30
