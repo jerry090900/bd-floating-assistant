@@ -2,6 +2,7 @@ package com.bdfloating.floating
 
 import android.Manifest
 import android.app.NotificationManager
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -20,9 +21,10 @@ import com.facebook.react.bridge.WritableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.facebook.react.modules.core.PermissionAwareActivity
 import com.facebook.react.modules.core.PermissionListener
+import java.util.concurrent.Executors
 
 /**
- * React Native bridge to the overlay service.
+ * React Native bridge to the overlay service, streaming client and secure store.
  * Name must stay "FloatingAssistantModule" (see src/floating/bridge.ts).
  */
 class FloatingAssistantModule(
@@ -30,6 +32,11 @@ class FloatingAssistantModule(
 ) : ReactContextBaseJavaModule(reactContext) {
 
   private val mainHandler = Handler(Looper.getMainLooper())
+  private val networkClient = FloatingAssistantNetworkClient { name, params ->
+    emitEvent(name, params)
+  }
+  private val secureStore = FloatingAssistantSecureStore(reactContext)
+  private val storageExecutor = Executors.newSingleThreadExecutor()
 
   override fun getName(): String = NAME
 
@@ -40,6 +47,8 @@ class FloatingAssistantModule(
 
   override fun invalidate() {
     FloatingAssistantService.eventSink = null
+    networkClient.shutdown()
+    storageExecutor.shutdownNow()
     super.invalidate()
   }
 
@@ -56,7 +65,7 @@ class FloatingAssistantModule(
   private fun sanitizeTheme(theme: String?): String = if (theme == "light") "light" else "dark"
 
   @ReactMethod
-  fun startOverlay(theme: String?, promise: Promise) {
+  fun startOverlay(theme: String?, modelLabel: String?, promise: Promise) {
     try {
       if (!Settings.canDrawOverlays(reactContext)) {
         promise.reject(
@@ -69,6 +78,7 @@ class FloatingAssistantModule(
       val intent = Intent(reactContext, FloatingAssistantService::class.java).apply {
         action = FloatingAssistantService.ACTION_START
         putExtra(FloatingAssistantService.EXTRA_THEME, sanitizeTheme(theme))
+        putExtra(FloatingAssistantService.EXTRA_MODEL, modelLabel?.trim().orEmpty())
       }
       // Called from the visible Activity (JS button), as Android 15-17 require.
       ContextCompat.startForegroundService(reactContext, intent)
@@ -124,10 +134,15 @@ class FloatingAssistantModule(
           reactContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         manager?.areNotificationsEnabled() ?: true
       }
+      val audioGranted = ContextCompat.checkSelfPermission(
+        reactContext,
+        Manifest.permission.RECORD_AUDIO,
+      ) == PackageManager.PERMISSION_GRANTED
       val result = Arguments.createMap().apply {
         putBoolean("overlayPermission", Settings.canDrawOverlays(reactContext))
         putBoolean("notificationPermission", notificationGranted)
         putBoolean("notificationsRuntimeRequired", runtimeRequired)
+        putBoolean("audioPermission", audioGranted)
         putBoolean("overlayRunning", FloatingAssistantService.instance != null)
         putInt("sdkInt", Build.VERSION.SDK_INT)
       }
@@ -178,14 +193,44 @@ class FloatingAssistantModule(
       promise.resolve(true)
       return
     }
+    requestRuntimePermission(
+      Manifest.permission.POST_NOTIFICATIONS,
+      REQUEST_NOTIFICATIONS,
+      promise,
+    )
+  }
+
+  @ReactMethod
+  fun requestAudioPermission(promise: Promise) {
+    if (
+      ContextCompat.checkSelfPermission(
+        reactContext,
+        Manifest.permission.RECORD_AUDIO,
+      ) == PackageManager.PERMISSION_GRANTED
+    ) {
+      promise.resolve(true)
+      return
+    }
+    requestRuntimePermission(
+      Manifest.permission.RECORD_AUDIO,
+      REQUEST_AUDIO,
+      promise,
+    )
+  }
+
+  private fun requestRuntimePermission(
+    permission: String,
+    requestCode: Int,
+    promise: Promise,
+  ) {
     mainHandler.post {
       val activity = reactContext.currentActivity
       if (activity !is PermissionAwareActivity) {
         promise.resolve(false)
         return@post
       }
-      val listener = PermissionListener { requestCode, _, grantResults ->
-        if (requestCode == REQUEST_NOTIFICATIONS) {
+      val listener = PermissionListener { code, _, grantResults ->
+        if (code == requestCode) {
           val granted =
             grantResults.isNotEmpty() &&
               grantResults[0] == PackageManager.PERMISSION_GRANTED
@@ -196,8 +241,8 @@ class FloatingAssistantModule(
         }
       }
       activity.requestPermissions(
-        arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-        REQUEST_NOTIFICATIONS,
+        arrayOf(permission),
+        requestCode,
         listener,
       )
     }
@@ -220,6 +265,15 @@ class FloatingAssistantModule(
     val id = requestId ?: ""
     val text = reply ?: ""
     mainHandler.post { FloatingAssistantService.instance?.showReply(id, text) }
+  }
+
+  @ReactMethod
+  fun sendStreamChunk(requestId: String?, text: String?) {
+    val id = requestId ?: ""
+    val chunkText = text ?: ""
+    mainHandler.post {
+      FloatingAssistantService.instance?.showStreamChunk(id, chunkText)
+    }
   }
 
   @ReactMethod
@@ -246,8 +300,157 @@ class FloatingAssistantModule(
     mainHandler.post { FloatingAssistantService.instance?.showAskError(id, text) }
   }
 
+  @ReactMethod
+  fun setBubbleState(state: String?) {
+    val clean = state ?: "idle"
+    mainHandler.post { FloatingAssistantService.instance?.setBubbleState(clean) }
+  }
+
+  @ReactMethod
+  fun setModelLabel(label: String?) {
+    val text = label?.trim().orEmpty()
+    mainHandler.post { FloatingAssistantService.instance?.setModelLabel(text) }
+  }
+
+  @ReactMethod
+  fun showStatus(message: String?, isError: Boolean) {
+    val text = message ?: ""
+    mainHandler.post {
+      FloatingAssistantService.instance?.showStatusFromHost(text, isError)
+    }
+  }
+
+  @ReactMethod
+  fun clearConversation() {
+    mainHandler.post {
+      FloatingAssistantService.instance?.clearConversationFromHost()
+    }
+  }
+
+  @ReactMethod
+  fun submitPrompt(prompt: String?) {
+    val text = prompt?.trim().orEmpty()
+    if (text.isEmpty()) {
+      return
+    }
+    mainHandler.post {
+      FloatingAssistantService.instance?.submitExternalPrompt(text)
+    }
+  }
+
+  @ReactMethod
+  fun streamChat(
+    requestId: String?,
+    url: String?,
+    apiKey: String?,
+    bodyJson: String?,
+  ) {
+    val id = requestId ?: return
+    val cleanUrl = url?.trim().orEmpty()
+    if (cleanUrl.isEmpty()) {
+      emitEvent(
+        FloatingAssistantEvents.STREAM_ERROR,
+        Arguments.createMap().apply {
+          putString("requestId", id)
+          putString("code", "invalid_url")
+          putInt("status", 0)
+          putString("message", "")
+        },
+      )
+      return
+    }
+    networkClient.stream(
+      id,
+      cleanUrl,
+      apiKey?.trim().orEmpty(),
+      bodyJson ?: "{}",
+    )
+  }
+
+  @ReactMethod
+  fun abortStream(requestId: String?) {
+    val id = requestId ?: return
+    networkClient.abort(id)
+  }
+
+  @ReactMethod
+  fun speakText(requestId: String?, text: String?) {
+    val id = requestId ?: return
+    val clean = text ?: ""
+    mainHandler.post {
+      FloatingAssistantService.instance?.speakText(id, clean)
+    }
+  }
+
+  @ReactMethod
+  fun stopSpeaking() {
+    mainHandler.post { FloatingAssistantService.instance?.stopSpeaking() }
+  }
+
+  @ReactMethod
+  fun readSecureValue(key: String?, promise: Promise) {
+    val cleanKey = key?.trim().orEmpty()
+    if (cleanKey.isEmpty()) {
+      promise.resolve(null)
+      return
+    }
+    storageExecutor.execute {
+      try {
+        promise.resolve(secureStore.read(cleanKey))
+      } catch (t: Throwable) {
+        promise.reject(
+          "E_SECURE_READ",
+          t.message ?: "Could not read secure value.",
+          t,
+        )
+      }
+    }
+  }
+
+  @ReactMethod
+  fun writeSecureValue(key: String?, value: String?, promise: Promise) {
+    val cleanKey = key?.trim().orEmpty()
+    if (cleanKey.isEmpty()) {
+      promise.resolve(false)
+      return
+    }
+    val cleanValue = value ?: ""
+    storageExecutor.execute {
+      try {
+        secureStore.write(cleanKey, cleanValue)
+        promise.resolve(true)
+      } catch (t: Throwable) {
+        promise.reject(
+          "E_SECURE_WRITE",
+          t.message ?: "Could not save secure value.",
+          t,
+        )
+      }
+    }
+  }
+
+  @ReactMethod
+  fun readClipboard(promise: Promise) {
+    mainHandler.post {
+      try {
+        val manager =
+          reactContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val clip = manager?.primaryClip
+        if (clip == null || clip.itemCount == 0) {
+          promise.resolve(null)
+          return@post
+        }
+        val text = clip.getItemAt(0).coerceToText(reactContext)?.toString()
+        promise.resolve(text?.takeIf { it.isNotBlank() })
+      } catch (_: Throwable) {
+        promise.resolve(null)
+      }
+    }
+  }
+
   companion object {
     const val NAME = "FloatingAssistantModule"
     private const val REQUEST_NOTIFICATIONS = 4202
+    private const val REQUEST_AUDIO = 4203
   }
 }
