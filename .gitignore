@@ -1,0 +1,21 @@
+# OS / Android
+.DS_Store
+build/
+.gradle
+.idea
+local.properties
+*.iml
+*.hprof
+.cxx/
+.kotlin/
+*.keystore
+!debug.keystore
+
+# Node
+node_modules/
+npm-debug.log
+yarn-error.log
+
+# Bundles and coverage
+*.jsbundle
+coverage/
