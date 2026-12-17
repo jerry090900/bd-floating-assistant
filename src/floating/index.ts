@@ -2,6 +2,7 @@ export * from './types';
 export * from './tokens';
 export * from './playbackClock';
 export * from './settings';
+export * from './providers';
 export * from './errors';
 export * from './sse';
 export * from './transport';
