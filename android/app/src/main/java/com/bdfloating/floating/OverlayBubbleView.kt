@@ -70,7 +70,7 @@ class OverlayBubbleView(context: Context) : View(context) {
         outline.setOval(inset, inset, view.width - inset, view.height - inset)
       }
     }
-    setLayerType(LAYER_TYPE_HARDWARE, null)
+    setLayerType(View.LAYER_TYPE_HARDWARE, null)
   }
 
   private fun dp(value: Int): Int =
