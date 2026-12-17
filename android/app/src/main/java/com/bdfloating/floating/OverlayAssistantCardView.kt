@@ -9,11 +9,11 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
-import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.LinearLayout.LayoutParams
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
@@ -38,7 +38,6 @@ class OverlayAssistantCardView(
     fun onClose()
   }
 
-  private val density = resources.displayMetrics.density
   private var palette: FloatingAssistantPalette = palette
 
   private val dotView: View
@@ -187,10 +186,10 @@ class OverlayAssistantCardView(
   private fun dp(value: Int): Int =
     TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
 
-  private fun rounded(cornerRadius: Int, fillColor: Int, strokeColor: Int, strokeWidth: Int = 0): GradientDrawable =
+  private fun rounded(radiusPx: Int, fillColor: Int, strokeColor: Int, strokeWidth: Int = 0): GradientDrawable =
     GradientDrawable().apply {
       shape = GradientDrawable.RECTANGLE
-      cornerRadius = cornerRadius.toFloat()
+      cornerRadius = radiusPx.toFloat()
       setColor(fillColor)
       if (strokeWidth > 0) {
         setStroke(strokeWidth, strokeColor)
