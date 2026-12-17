@@ -1,20 +1,36 @@
-import React, { useCallback, useEffect } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   AppState,
   Pressable,
   ScrollView,
   StatusBar,
   StyleSheet,
+  Switch,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { testConnection } from './src/floating/apiClient';
 import {
   floatingBridge,
   isFloatingNativeAvailable,
 } from './src/floating/bridge';
+import { friendlyErrorMessage } from './src/floating/errors';
 import { useFloatingStore } from './src/floating/floatingStore';
 import { connectFloatingHost } from './src/floating/hostController';
+import {
+  maskApiKey,
+  MAX_FAVORITE_MODELS,
+  normalizeSettings,
+  toggleFavoriteModel,
+  validateSettings,
+} from './src/floating/settings';
+import {
+  persistHistory,
+  persistNotes,
+  persistSettings,
+} from './src/floating/storage';
 import {
   FLOATING_RADIUS,
   FLOATING_SPACING,
@@ -115,6 +131,59 @@ function PermissionRow({
   );
 }
 
+function Field({
+  label,
+  value,
+  onChangeText,
+  colors,
+  placeholder,
+  secureTextEntry,
+  keyboardType,
+  multiline,
+  testID,
+}: {
+  label: string;
+  value: string;
+  onChangeText: (text: string) => void;
+  colors: FloatingThemeColors;
+  placeholder?: string;
+  secureTextEntry?: boolean;
+  keyboardType?: 'default' | 'url';
+  multiline?: boolean;
+  testID?: string;
+}): React.JSX.Element {
+  return (
+    <View style={styles.field}>
+      <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
+        {label}
+      </Text>
+      <TextInput
+        testID={testID}
+        value={value}
+        onChangeText={onChangeText}
+        placeholder={placeholder}
+        placeholderTextColor={colors.textMuted}
+        selectionColor={colors.primary}
+        secureTextEntry={secureTextEntry}
+        keyboardType={keyboardType ?? 'default'}
+        autoCapitalize="none"
+        autoCorrect={false}
+        multiline={multiline}
+        textAlignVertical={multiline ? 'top' : 'center'}
+        style={[
+          styles.input,
+          multiline ? styles.inputMultiline : null,
+          {
+            color: colors.text,
+            backgroundColor: colors.surfaceLight,
+            borderColor: colors.border,
+          },
+        ]}
+      />
+    </View>
+  );
+}
+
 function ControlScreen(): React.JSX.Element {
   const insets = useSafeAreaInsets();
   const themeMode = useFloatingStore(state => state.themeMode);
@@ -122,10 +191,34 @@ function ControlScreen(): React.JSX.Element {
   const statusMessage = useFloatingStore(state => state.statusMessage);
   const replyText = useFloatingStore(state => state.replyText);
   const isThinking = useFloatingStore(state => state.isThinking);
+  const isGenerating = useFloatingStore(state => state.isGenerating);
+  const settings = useFloatingStore(state => state.settings);
+  const notes = useFloatingStore(state => state.notes);
+  const messages = useFloatingStore(state => state.messages);
+  const hydrated = useFloatingStore(state => state.hydrated);
   const setThemeMode = useFloatingStore(state => state.setThemeMode);
   const setNativeStatus = useFloatingStore(state => state.setNativeStatus);
   const setStatusMessage = useFloatingStore(state => state.setStatusMessage);
   const colors = getFloatingColors(themeMode);
+
+  const [baseUrl, setBaseUrl] = useState(settings.baseUrl);
+  const [apiKey, setApiKey] = useState(settings.apiKey);
+  const [model, setModel] = useState(settings.model);
+  const [systemPrompt, setSystemPrompt] = useState(settings.systemPrompt);
+  const [streaming, setStreaming] = useState(settings.streaming);
+  const [showKey, setShowKey] = useState(false);
+  const [settingsMessage, setSettingsMessage] = useState('');
+  const [settingsError, setSettingsError] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [noteInput, setNoteInput] = useState('');
+
+  useEffect(() => {
+    setBaseUrl(settings.baseUrl);
+    setApiKey(settings.apiKey);
+    setModel(settings.model);
+    setSystemPrompt(settings.systemPrompt);
+    setStreaming(settings.streaming);
+  }, [settings]);
 
   const refreshStatus = useCallback(async () => {
     const status = await floatingBridge.getStatus();
@@ -188,6 +281,28 @@ function ControlScreen(): React.JSX.Element {
     }
   }, [refreshStatus, setStatusMessage]);
 
+  const handleAudioPermission = useCallback(async () => {
+    if (!isFloatingNativeAvailable()) {
+      setStatusMessage('Native module not available. Rebuild the app.');
+      return;
+    }
+    try {
+      const granted = await floatingBridge.requestAudioPermission();
+      await refreshStatus();
+      setStatusMessage(
+        granted
+          ? 'Microphone allowed. Tap Mic in the floating card to talk.'
+          : 'Microphone is off. Voice input needs it.',
+      );
+    } catch (error) {
+      setStatusMessage(
+        `Could not request microphone: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }, [refreshStatus, setStatusMessage]);
+
   const handleStart = useCallback(async () => {
     if (!isFloatingNativeAvailable()) {
       setStatusMessage('Native module not available. Rebuild the app.');
@@ -202,10 +317,10 @@ function ControlScreen(): React.JSX.Element {
         );
         return;
       }
-      await floatingBridge.startOverlay(themeMode);
+      await floatingBridge.startOverlay(themeMode, settings.model);
       await refreshStatus();
       setStatusMessage(
-        'Floating bubble started. Drag it, tap it, or drop it on X to stop.',
+        'Floating bubble started. Tap it to chat, drag it to move, long-press for quick actions.',
       );
     } catch (error) {
       setStatusMessage(
@@ -214,7 +329,7 @@ function ControlScreen(): React.JSX.Element {
         }`,
       );
     }
-  }, [refreshStatus, setStatusMessage, themeMode]);
+  }, [refreshStatus, setStatusMessage, settings.model, themeMode]);
 
   const handleStop = useCallback(async () => {
     try {
@@ -250,9 +365,134 @@ function ControlScreen(): React.JSX.Element {
     [nativeStatus.overlayRunning, setStatusMessage, setThemeMode],
   );
 
+  const buildFormSettings = useCallback(
+    () =>
+      normalizeSettings({
+        baseUrl,
+        apiKey,
+        model,
+        favoriteModels: useFloatingStore.getState().settings.favoriteModels,
+        systemPrompt,
+        streaming,
+      }),
+    [apiKey, baseUrl, model, streaming, systemPrompt],
+  );
+
+  const handleSaveSettings = useCallback(async () => {
+    const next = buildFormSettings();
+    const validation = validateSettings(next);
+    if (validation) {
+      setSettingsError(true);
+      setSettingsMessage(validation.message);
+      return;
+    }
+    useFloatingStore.getState().setSettings(next);
+    await persistSettings(next);
+    if (isFloatingNativeAvailable()) {
+      floatingBridge.setModelLabel(next.model);
+    }
+    setSettingsError(false);
+    setSettingsMessage(`Saved. Active model: ${next.model}`);
+    setStatusMessage('Settings saved.');
+  }, [buildFormSettings, setStatusMessage]);
+
+  const handleTestConnection = useCallback(async () => {
+    const next = buildFormSettings();
+    setTesting(true);
+    setSettingsMessage('Testing connection…');
+    setSettingsError(false);
+    try {
+      const reply = await testConnection(next);
+      setSettingsMessage(`Connection OK. Model replied: "${reply}"`);
+    } catch (error) {
+      setSettingsError(true);
+      setSettingsMessage(friendlyErrorMessage(error));
+    } finally {
+      setTesting(false);
+    }
+  }, [buildFormSettings]);
+
+  const handleAddFavorite = useCallback(async () => {
+    const currentModel = model.trim();
+    if (!currentModel) {
+      return;
+    }
+    const base = normalizeSettings({
+      ...useFloatingStore.getState().settings,
+      model: currentModel,
+    });
+    if (
+      !base.favoriteModels.includes(currentModel) &&
+      base.favoriteModels.length >= MAX_FAVORITE_MODELS
+    ) {
+      setSettingsError(true);
+      setSettingsMessage(
+        `You can save up to ${MAX_FAVORITE_MODELS} favorite models. Remove one first.`,
+      );
+      return;
+    }
+    const next = toggleFavoriteModel(base, currentModel);
+    useFloatingStore.getState().setSettings(next);
+    await persistSettings(next);
+    setSettingsError(false);
+    setSettingsMessage(
+      next.favoriteModels.includes(currentModel)
+        ? `Saved ${currentModel} to favorites.`
+        : `Removed ${currentModel} from favorites.`,
+    );
+  }, [model]);
+
+  const handleUseFavorite = useCallback(async (favorite: string) => {
+    const current = useFloatingStore.getState().settings;
+    const next = normalizeSettings({ ...current, model: favorite });
+    useFloatingStore.getState().setSettings(next);
+    await persistSettings(next);
+    if (isFloatingNativeAvailable()) {
+      floatingBridge.setModelLabel(favorite);
+    }
+    setModel(favorite);
+    setSettingsError(false);
+    setSettingsMessage(`Active model: ${favorite}`);
+  }, []);
+
+  const handleRemoveFavorite = useCallback(async (favorite: string) => {
+    const next = toggleFavoriteModel(
+      useFloatingStore.getState().settings,
+      favorite,
+    );
+    useFloatingStore.getState().setSettings(next);
+    await persistSettings(next);
+    setSettingsMessage(`Removed ${favorite} from favorites.`);
+  }, []);
+
+  const handleAddNote = useCallback(async () => {
+    const clean = noteInput.trim();
+    if (!clean) {
+      return;
+    }
+    useFloatingStore.getState().addNote(clean);
+    setNoteInput('');
+    await persistNotes(useFloatingStore.getState().notes);
+  }, [noteInput]);
+
+  const handleRemoveNote = useCallback(async (id: string) => {
+    useFloatingStore.getState().removeNote(id);
+    await persistNotes(useFloatingStore.getState().notes);
+  }, []);
+
+  const handleNewChat = useCallback(async () => {
+    useFloatingStore.getState().clearMessages();
+    await persistHistory([]);
+    floatingBridge.clearConversation();
+    setStatusMessage('New chat started.');
+  }, [setStatusMessage]);
+
   const notificationCaption = nativeStatus.notificationsRuntimeRequired
-    ? 'Ongoing Stop notification (Android 13+)'
-    : 'Ongoing Stop notification (not runtime-gated)';
+    ? 'Ongoing notification with Stop reply, New chat, Close'
+    : 'Ongoing notification with quick actions';
+  const apiConfigured =
+    Boolean(settings.baseUrl && settings.model) &&
+    (Boolean(settings.apiKey) || settings.baseUrl.includes('localhost'));
 
   return (
     <View style={[styles.screen, { backgroundColor: colors.background }]}>
@@ -262,6 +502,7 @@ function ControlScreen(): React.JSX.Element {
       />
       <ScrollView
         style={styles.screen}
+        keyboardShouldPersistTaps="handled"
         contentContainerStyle={[
           styles.content,
           {
@@ -273,7 +514,8 @@ function ControlScreen(): React.JSX.Element {
           BD Floating Assistant
         </Text>
         <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
-          Standalone Android overlay prototype. Built for Android 14 to 17.
+          Floating AI assistant with streaming replies, voice input and system
+          text-to-speech.
         </Text>
 
         <View
@@ -281,16 +523,22 @@ function ControlScreen(): React.JSX.Element {
             styles.note,
             {
               backgroundColor: colors.surface,
-              borderColor: colors.primary,
+              borderColor: apiConfigured ? colors.success : colors.warning,
             },
           ]}>
-          <Text style={[styles.noteTitle, { color: colors.primary }]}>
-            Mock mode active (ready to merge into BD-ai)
+          <Text
+            style={[
+              styles.noteTitle,
+              { color: apiConfigured ? colors.success : colors.warning },
+            ]}>
+            {apiConfigured ? 'API ready' : 'API key needed'}
           </Text>
           <Text style={[styles.noteBody, { color: colors.textSecondary }]}>
-            Answers are simulated. Playback uses a fake m:ss timer. Replace the
-            host adapter in src/floating/hostController.ts to use real BD-ai
-            chat and Kokoro voice.
+            {apiConfigured
+              ? `Model: ${settings.model} · ${settings.baseUrl} · Key: ${maskApiKey(
+                  settings.apiKey,
+                )}`
+              : 'Open settings below, add your Base URL, API key and model name, then save.'}
           </Text>
         </View>
 
@@ -322,6 +570,277 @@ function ControlScreen(): React.JSX.Element {
             onPress={handleNotificationPermission}
             colors={colors}
             granted={nativeStatus.notificationPermission}
+          />
+          <View style={[styles.divider, { backgroundColor: colors.border }]} />
+          <PermissionRow
+            testID="audio-permission-button"
+            title="Microphone"
+            caption="Needed for voice input (Mic button)"
+            buttonLabel={nativeStatus.audioPermission ? 'Allowed' : 'Allow'}
+            onPress={handleAudioPermission}
+            colors={colors}
+            granted={nativeStatus.audioPermission}
+          />
+        </View>
+
+        <View
+          style={[
+            styles.card,
+            { backgroundColor: colors.surface, borderColor: colors.border },
+          ]}>
+          <Text style={[styles.cardTitle, { color: colors.text }]}>
+            API settings
+          </Text>
+          <Text style={[styles.caption, { color: colors.textMuted }]}>
+            Works with any OpenAI-compatible endpoint: OpenAI, Groq, OpenRouter,
+            DeepSeek, Together, Fireworks or a local server. Keys are stored
+            encrypted on this phone.
+          </Text>
+          <Field
+            testID="settings-base-url"
+            label="Base URL"
+            value={baseUrl}
+            onChangeText={setBaseUrl}
+            placeholder="https://api.openai.com/v1"
+            keyboardType="url"
+            colors={colors}
+          />
+          <Field
+            testID="settings-api-key"
+            label="API key"
+            value={apiKey}
+            onChangeText={setApiKey}
+            placeholder="sk-…"
+            secureTextEntry={!showKey}
+            colors={colors}
+          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={showKey ? 'Hide API key' : 'Show API key'}
+            onPress={() => setShowKey(previous => !previous)}
+            style={styles.showKeyButton}>
+            <Text style={[styles.linkText, { color: colors.primary }]}>
+              {showKey ? 'Hide key' : 'Show key'}
+            </Text>
+          </Pressable>
+          <Field
+            testID="settings-model"
+            label="Model"
+            value={model}
+            onChangeText={setModel}
+            placeholder="gpt-4o-mini"
+            colors={colors}
+          />
+
+          <View style={styles.favoriteHeader}>
+            <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
+              Favorite models ({settings.favoriteModels.length}/
+              {MAX_FAVORITE_MODELS})
+            </Text>
+            <ActionButton
+              testID="save-favorite-button"
+              label="Save current model"
+              onPress={handleAddFavorite}
+              colors={colors}
+              variant="secondary"
+            />
+          </View>
+          {settings.favoriteModels.length === 0 ? (
+            <Text style={[styles.caption, { color: colors.textMuted }]}>
+              Save up to 3 models. Tap the model chip in the floating card or
+              long-press the bubble to switch fast.
+            </Text>
+          ) : (
+            settings.favoriteModels.map(favorite => (
+              <View key={favorite} style={styles.favoriteRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Use model ${favorite}`}
+                  onPress={() => handleUseFavorite(favorite)}
+                  style={[
+                    styles.favoriteChip,
+                    {
+                      backgroundColor:
+                        favorite === settings.model
+                          ? colors.primary
+                          : colors.surfaceLight,
+                      borderColor: colors.border,
+                    },
+                  ]}>
+                  <Text
+                    style={[
+                      styles.favoriteChipText,
+                      {
+                        color:
+                          favorite === settings.model
+                            ? colors.onPrimary
+                            : colors.text,
+                      },
+                    ]}>
+                    {favorite}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Remove favorite ${favorite}`}
+                  onPress={() => handleRemoveFavorite(favorite)}
+                  style={styles.favoriteRemove}>
+                  <Text style={[styles.linkText, { color: colors.error }]}>
+                    Remove
+                  </Text>
+                </Pressable>
+              </View>
+            ))
+          )}
+
+          <Field
+            testID="settings-persona"
+            label="System prompt / persona (optional)"
+            value={systemPrompt}
+            onChangeText={setSystemPrompt}
+            placeholder="Be short, friendly and practical. Answer in simple English."
+            multiline
+            colors={colors}
+          />
+
+          <View style={styles.switchRow}>
+            <View style={styles.permissionText}>
+              <Text style={[styles.rowTitle, { color: colors.text }]}>
+                Stream replies
+              </Text>
+              <Text style={[styles.caption, { color: colors.textMuted }]}>
+                Show words as the model writes them
+              </Text>
+            </View>
+            <Switch
+              testID="settings-streaming-switch"
+              accessibilityLabel="Stream replies"
+              value={streaming}
+              onValueChange={setStreaming}
+              trackColor={{ false: colors.border, true: colors.primary }}
+              thumbColor={streaming ? colors.onPrimary : colors.surfaceLight}
+            />
+          </View>
+
+          {settingsMessage ? (
+            <Text
+              style={[
+                styles.settingsMessage,
+                { color: settingsError ? colors.error : colors.success },
+              ]}>
+              {settingsMessage}
+            </Text>
+          ) : null}
+
+          <ActionButton
+            testID="save-settings-button"
+            fullWidth
+            label="Save settings"
+            onPress={handleSaveSettings}
+            colors={colors}
+          />
+          <View style={styles.buttonGap} />
+          <ActionButton
+            testID="test-connection-button"
+            fullWidth
+            label={testing ? 'Testing…' : 'Test connection'}
+            onPress={handleTestConnection}
+            colors={colors}
+            variant="secondary"
+            disabled={testing}
+          />
+        </View>
+
+        <View
+          style={[
+            styles.card,
+            { backgroundColor: colors.surface, borderColor: colors.border },
+          ]}>
+          <Text style={[styles.cardTitle, { color: colors.text }]}>
+            Remembered notes
+          </Text>
+          <Text style={[styles.caption, { color: colors.textMuted }]}>
+            Tap "Remember" in the floating card to save a reply, or add a note
+            here. Notes are sent to the model as extra context.
+          </Text>
+          <View style={styles.noteInputRow}>
+            <TextInput
+              testID="note-input"
+              value={noteInput}
+              onChangeText={setNoteInput}
+              placeholder="Remember this…"
+              placeholderTextColor={colors.textMuted}
+              selectionColor={colors.primary}
+              style={[
+                styles.input,
+                styles.noteInput,
+                {
+                  color: colors.text,
+                  backgroundColor: colors.surfaceLight,
+                  borderColor: colors.border,
+                },
+              ]}
+            />
+            <ActionButton
+              testID="add-note-button"
+              label="Add"
+              onPress={handleAddNote}
+              colors={colors}
+            />
+          </View>
+          {notes.length === 0 ? (
+            <Text style={[styles.caption, { color: colors.textMuted }]}>
+              No notes yet.
+            </Text>
+          ) : (
+            notes
+              .slice()
+              .reverse()
+              .map(note => (
+                <View
+                  key={note.id}
+                  style={[
+                    styles.noteRow,
+                    { borderColor: colors.borderLight },
+                  ]}>
+                  <Text style={[styles.noteRowText, { color: colors.text }]}>
+                    {note.text}
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Remove note"
+                    onPress={() => handleRemoveNote(note.id)}
+                    style={styles.favoriteRemove}>
+                    <Text style={[styles.linkText, { color: colors.error }]}>
+                      Remove
+                    </Text>
+                  </Pressable>
+                </View>
+              ))
+          )}
+        </View>
+
+        <View
+          style={[
+            styles.card,
+            { backgroundColor: colors.surface, borderColor: colors.border },
+          ]}>
+          <Text style={[styles.cardTitle, { color: colors.text }]}>
+            Conversation
+          </Text>
+          <Text style={[styles.caption, { color: colors.textMuted }]}>
+            {messages.length === 0
+              ? 'No messages saved yet.'
+              : `${messages.length} of the last 20 messages are kept for context.`}
+          </Text>
+          <View style={styles.buttonGap} />
+          <ActionButton
+            testID="new-chat-button"
+            fullWidth
+            label="New Chat"
+            onPress={handleNewChat}
+            colors={colors}
+            variant="secondary"
           />
         </View>
 
@@ -421,7 +940,9 @@ function ControlScreen(): React.JSX.Element {
           </View>
           <Text style={[styles.caption, { color: colors.textMuted }]}>
             Live status: {statusMessage}
+            {hydrated ? '' : ' · Loading saved settings…'}
           </Text>
+          <View style={styles.buttonGap} />
           <ActionButton
             testID="start-bubble-button"
             fullWidth
@@ -451,9 +972,11 @@ function ControlScreen(): React.JSX.Element {
             Last reply preview
           </Text>
           <Text style={[styles.caption, { color: colors.textMuted }]}>
-            {isThinking
-              ? 'Mock assistant is thinking…'
-              : 'The floating card holds the full conversation.'}
+            {isGenerating
+              ? 'Generating a reply…'
+              : isThinking
+                ? 'Thinking…'
+                : 'The floating card holds the full conversation.'}
           </Text>
           <Text style={[styles.replyPreview, { color: colors.text }]}>
             {replyText || 'No reply yet. Tap the bubble and ask a question.'}
@@ -564,6 +1087,103 @@ const styles = StyleSheet.create({
   },
   buttonGap: {
     height: FLOATING_SPACING.sm,
+  },
+  field: {
+    marginTop: FLOATING_SPACING.sm,
+  },
+  fieldLabel: {
+    fontSize: 13,
+    fontWeight: '600',
+    lineHeight: 18,
+    marginBottom: FLOATING_SPACING.xs,
+  },
+  input: {
+    borderWidth: 1,
+    borderRadius: FLOATING_RADIUS.md,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
+    lineHeight: 20,
+    minHeight: 44,
+  },
+  inputMultiline: {
+    minHeight: 84,
+  },
+  showKeyButton: {
+    alignSelf: 'flex-start',
+    paddingVertical: 6,
+  },
+  linkText: {
+    fontSize: 13,
+    fontWeight: '700',
+    lineHeight: 18,
+  },
+  favoriteHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: FLOATING_SPACING.sm,
+    marginTop: FLOATING_SPACING.md,
+    marginBottom: FLOATING_SPACING.xs,
+  },
+  favoriteRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: FLOATING_SPACING.sm,
+    marginTop: FLOATING_SPACING.xs,
+  },
+  favoriteChip: {
+    flex: 1,
+    borderWidth: 1,
+    borderRadius: FLOATING_RADIUS.md,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  favoriteChipText: {
+    fontSize: 13,
+    fontWeight: '700',
+    lineHeight: 18,
+  },
+  favoriteRemove: {
+    paddingVertical: 8,
+    paddingHorizontal: 4,
+  },
+  switchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: FLOATING_SPACING.sm,
+    marginTop: FLOATING_SPACING.md,
+  },
+  settingsMessage: {
+    fontSize: 13,
+    lineHeight: 18,
+    fontWeight: '600',
+    marginTop: FLOATING_SPACING.sm,
+  },
+  noteInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: FLOATING_SPACING.sm,
+    marginTop: FLOATING_SPACING.sm,
+    marginBottom: FLOATING_SPACING.sm,
+  },
+  noteInput: {
+    flex: 1,
+  },
+  noteRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: FLOATING_SPACING.sm,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingVertical: FLOATING_SPACING.sm,
+  },
+  noteRowText: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 18,
   },
   themeRow: {
     flexDirection: 'row',
