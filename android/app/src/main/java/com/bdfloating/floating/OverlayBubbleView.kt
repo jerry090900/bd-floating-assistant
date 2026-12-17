@@ -35,7 +35,6 @@ class OverlayBubbleView(context: Context) : View(context) {
 
   val bubbleSizePx: Int = dp(60)
 
-  private val density = resources.displayMetrics.density
   private val circlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     style = Paint.Style.FILL
   }
@@ -46,7 +45,7 @@ class OverlayBubbleView(context: Context) : View(context) {
   private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     textAlign = Paint.Align.CENTER
     typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    textSize = sp(15)
+    textSize = sp(15f)
   }
   private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
   private val textBounds = Rect()
