@@ -20,7 +20,7 @@ class OverlayQuickMenuView(
 ) : LinearLayout(context) {
 
   interface Callbacks {
-    fun onNewChat()
+    fun onQuickNewChat()
     fun onSpeakLast()
     fun onStop()
     fun onSettings()
@@ -55,7 +55,7 @@ class OverlayQuickMenuView(
       LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
     )
 
-    addRow(context, "New chat", ROW_PRIMARY) { callbacks.onNewChat() }
+    addRow(context, "New chat", ROW_PRIMARY) { callbacks.onQuickNewChat() }
     addRow(context, "Speak last reply", ROW_PRIMARY) { callbacks.onSpeakLast() }
     addRow(context, "Stop", ROW_ERROR) { callbacks.onStop() }
     addRow(context, "Settings", ROW_TEXT) { callbacks.onSettings() }
@@ -78,46 +78,50 @@ class OverlayQuickMenuView(
       setStroke(dp(1), strokeColor)
     }
 
-  private fun addRow(context: Context, label: String, kind: Int, onClick: () -> Unit) {
+  private fun addRow(context: Context, label: String, colorRole: Int, action: () -> Unit) {
     val row = TextView(context).apply {
       text = label
+      textSize = 14f
+      setTypeface(typeface, Typeface.BOLD)
       gravity = Gravity.CENTER_VERTICAL
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-      setTypeface(typeface, if (kind == ROW_TEXT) Typeface.NORMAL else Typeface.BOLD)
-      setPadding(dp(10), dp(10), dp(10), dp(10))
-      minHeight = dp(44)
       isClickable = true
       isFocusable = true
-      setOnClickListener { onClick() }
+      setPadding(dp(14), dp(10), dp(14), dp(10))
+      setLineSpacing(0f, 1.1f)
+      minimumHeight = dp(42)
+      setOnClickListener {
+        action()
+      }
     }
-    actionButtons.add(row to kind)
-    addView(
-      row,
-      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-        topMargin = dp(2)
-      },
-    )
+    row.background = GradientDrawable().apply {
+      shape = GradientDrawable.RECTANGLE
+      cornerRadius = dp(10).toFloat()
+      setColor(android.graphics.Color.TRANSPARENT)
+    }
+    val params = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+      topMargin = dp(2)
+    }
+    actionButtons.add(row to colorRole)
+    addView(row, params)
   }
 
   fun applyPalette(newPalette: FloatingAssistantPalette) {
     palette = newPalette
-    setBackground(rounded(dp(14), palette.surface, palette.border))
+    background = rounded(dp(16), palette.surface, palette.border)
     titleView.setTextColor(palette.textMuted)
-    actionButtons.forEach { (row, kind) ->
-      row.background = rounded(dp(10), palette.surfaceLight, palette.borderLight)
-      row.setTextColor(
-        when (kind) {
-          ROW_PRIMARY -> palette.primary
-          ROW_ERROR -> palette.error
-          else -> palette.text
-        },
-      )
+    actionButtons.forEach { (row, role) ->
+      val color = when (role) {
+        ROW_PRIMARY -> palette.primary
+        ROW_ERROR -> palette.error
+        else -> palette.text
+      }
+      row.setTextColor(color)
     }
   }
 
-  private companion object {
-    const val ROW_TEXT = 0
-    const val ROW_ERROR = 1
-    const val ROW_PRIMARY = 2
+  companion object {
+    private const val ROW_PRIMARY = 1
+    private const val ROW_ERROR = 2
+    private const val ROW_TEXT = 3
   }
 }
