@@ -10,14 +10,16 @@ import type {
  * Keep this file small: BD-ai should not need to edit it.
  */
 export interface FloatingAssistantNativeModule {
-  startOverlay(theme: FloatingThemeMode): Promise<boolean>;
+  startOverlay(theme: FloatingThemeMode, modelLabel?: string): Promise<boolean>;
   stopOverlay(): Promise<boolean>;
   setTheme(theme: FloatingThemeMode): Promise<boolean>;
   getStatus(): Promise<FloatingOverlayStatus>;
   openOverlaySettings(): void;
   requestNotificationPermission(): Promise<boolean>;
+  requestAudioPermission(): Promise<boolean>;
   openMainApp(): void;
   sendReply(requestId: string, reply: string): void;
+  sendStreamChunk(requestId: string, text: string): void;
   sendPlayback(
     requestId: string,
     elapsedSec: number,
@@ -26,15 +28,46 @@ export interface FloatingAssistantNativeModule {
   ): void;
   sendPlaybackStopped(requestId: string): void;
   sendAskFailed(requestId: string, message: string): void;
+  setBubbleState(state: string): void;
+  setModelLabel(label: string): void;
+  showStatus(message: string, isError: boolean): void;
+  clearConversation(): void;
+  submitPrompt(prompt: string): void;
+  streamChat(
+    requestId: string,
+    url: string,
+    apiKey: string,
+    bodyJson: string,
+  ): void;
+  abortStream(requestId: string): void;
+  speakText(requestId: string, text: string): void;
+  stopSpeaking(): void;
+  readSecureValue(key: string): Promise<string | null>;
+  writeSecureValue(key: string, value: string): Promise<boolean>;
+  readClipboard(): Promise<string | null>;
 }
 
 export const FLOATING_EVENTS = {
+  // Native overlay -> JS host
   ask: 'FloatingAssistantAsk',
   speak: 'FloatingAssistantSpeak',
   toggleSpeak: 'FloatingAssistantToggleSpeak',
   stop: 'FloatingAssistantStop',
   close: 'FloatingAssistantClose',
   openApp: 'FloatingAssistantOpenApp',
+  newChat: 'FloatingAssistantNewChat',
+  paste: 'FloatingAssistantPaste',
+  cycleModel: 'FloatingAssistantCycleModel',
+  remember: 'FloatingAssistantRemember',
+  streamChunk: 'FloatingAssistantStreamChunk',
+  streamDone: 'FloatingAssistantStreamDone',
+  streamError: 'FloatingAssistantStreamError',
+  speechProgress: 'FloatingAssistantSpeechProgress',
+  speechDone: 'FloatingAssistantSpeechDone',
+  speechError: 'FloatingAssistantSpeechError',
+  voiceState: 'FloatingAssistantVoiceState',
+  voiceResult: 'FloatingAssistantVoiceResult',
+  voiceError: 'FloatingAssistantVoiceError',
 } as const;
 
 export interface FloatingAskEvent {
@@ -47,10 +80,21 @@ export interface FloatingSpeakEvent {
   text: string;
 }
 
+export interface FloatingRememberEvent {
+  prompt?: string;
+  reply?: string;
+}
+
+export interface FloatingVoiceErrorEvent {
+  requestId?: string;
+  message?: string;
+}
+
 const FALLBACK_STATUS: FloatingOverlayStatus = {
   overlayPermission: false,
   notificationPermission: false,
   notificationsRuntimeRequired: false,
+  audioPermission: false,
   overlayRunning: false,
   sdkInt: 0,
 };
@@ -78,8 +122,8 @@ function requireNative(): FloatingAssistantNativeModule {
 }
 
 export const floatingBridge = {
-  startOverlay(theme: FloatingThemeMode): Promise<boolean> {
-    return requireNative().startOverlay(theme);
+  startOverlay(theme: FloatingThemeMode, modelLabel?: string): Promise<boolean> {
+    return requireNative().startOverlay(theme, modelLabel);
   },
 
   stopOverlay(): Promise<boolean> {
@@ -114,6 +158,14 @@ export const floatingBridge = {
     return requireNative().requestNotificationPermission();
   },
 
+  requestAudioPermission(): Promise<boolean> {
+    const native = getNative();
+    if (!native) {
+      return Promise.resolve(false);
+    }
+    return native.requestAudioPermission();
+  },
+
   openMainApp(): void {
     requireNative().openMainApp();
   },
@@ -122,10 +174,11 @@ export const floatingBridge = {
     getNative()?.sendReply(requestId, reply);
   },
 
-  sendPlayback(
-    requestId: string,
-    progress: FloatingPlaybackProgress,
-  ): void {
+  sendStreamChunk(requestId: string, text: string): void {
+    getNative()?.sendStreamChunk(requestId, text);
+  },
+
+  sendPlayback(requestId: string, progress: FloatingPlaybackProgress): void {
     getNative()?.sendPlayback(
       requestId,
       progress.elapsedSec,
@@ -140,6 +193,85 @@ export const floatingBridge = {
 
   sendAskFailed(requestId: string, message: string): void {
     getNative()?.sendAskFailed(requestId, message);
+  },
+
+  setBubbleState(state: string): void {
+    getNative()?.setBubbleState(state);
+  },
+
+  setModelLabel(label: string): void {
+    getNative()?.setModelLabel(label);
+  },
+
+  showStatus(message: string, isError: boolean): void {
+    getNative()?.showStatus(message, isError);
+  },
+
+  clearConversation(): void {
+    getNative()?.clearConversation();
+  },
+
+  submitPrompt(prompt: string): void {
+    getNative()?.submitPrompt(prompt);
+  },
+
+  streamChat(
+    requestId: string,
+    url: string,
+    apiKey: string,
+    bodyJson: string,
+  ): void {
+    requireNative().streamChat(requestId, url, apiKey, bodyJson);
+  },
+
+  abortStream(requestId: string): void {
+    getNative()?.abortStream(requestId);
+  },
+
+  speakText(requestId: string, text: string): void {
+    requireNative().speakText(requestId, text);
+  },
+
+  stopSpeaking(): void {
+    getNative()?.stopSpeaking();
+  },
+
+  async readSecureValue(key: string): Promise<string | null> {
+    const native = getNative();
+    if (!native) {
+      return null;
+    }
+    try {
+      const value = await native.readSecureValue(key);
+      return typeof value === 'string' ? value : null;
+    } catch {
+      return null;
+    }
+  },
+
+  async writeSecureValue(key: string, value: string): Promise<boolean> {
+    const native = getNative();
+    if (!native) {
+      return false;
+    }
+    try {
+      return await native.writeSecureValue(key, value);
+    } catch {
+      return false;
+    }
+  },
+
+  async readClipboard(): Promise<string | null> {
+    const native = getNative();
+    if (!native) {
+      return null;
+    }
+    try {
+      const value = await native.readClipboard();
+      return typeof value === 'string' ? value : null;
+    } catch {
+      return null;
+    }
   },
 };
 
