@@ -6,6 +6,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.util.TypedValue
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -15,11 +16,15 @@ import kotlin.math.hypot
 /**
  * Draggable circular bubble. The service owns the window; this view only reports
  * touches so WindowManager position updates stay in one place.
+ *
+ * Tap = open/close card, drag = move (service handles snap + dismiss target),
+ * long press = quick actions menu.
  */
 class OverlayBubbleView(context: Context) : View(context) {
 
   interface Listener {
     fun onBubbleTap()
+    fun onBubbleLongPress()
     fun onBubbleDragStart(rawX: Float, rawY: Float)
     fun onBubbleDragMove(rawX: Float, rawY: Float)
     fun onBubbleDragEnd(rawX: Float, rawY: Float)
@@ -33,8 +38,19 @@ class OverlayBubbleView(context: Context) : View(context) {
       invalidate()
     }
 
+  /** "idle", "thinking" or "speaking": shown as a ring + small status dot. */
+  var statusState: String = "idle"
+    set(value) {
+      val next = if (value == "thinking" || value == "speaking") value else "idle"
+      if (field != next) {
+        field = next
+        invalidate()
+      }
+    }
+
   val bubbleSizePx: Int = dp(60)
 
+  private val density = resources.displayMetrics.density
   private val circlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     style = Paint.Style.FILL
   }
@@ -42,12 +58,19 @@ class OverlayBubbleView(context: Context) : View(context) {
     style = Paint.Style.STROKE
     strokeWidth = dp(2).toFloat()
   }
+  private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.FILL
+  }
+  private val badgeBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.FILL
+  }
   private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     textAlign = Paint.Align.CENTER
     typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     textSize = sp(15f)
   }
   private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+  private val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
   private val textBounds = Rect()
 
   private var downRawX = 0f
@@ -57,11 +80,22 @@ class OverlayBubbleView(context: Context) : View(context) {
   private var isDown = false
   private var dragging = false
   private var pressed = false
+  private var longPressed = false
+
+  private val longPressRunnable = Runnable {
+    if (isDown && !dragging && !longPressed) {
+      longPressed = true
+      pressed = false
+      invalidate()
+      performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+      listener?.onBubbleLongPress()
+    }
+  }
 
   init {
     isClickable = true
     isFocusable = false
-    contentDescription = "BD floating assistant. Tap to open, drag to move."
+    contentDescription = "BD floating assistant. Tap to open, drag to move, long press for actions."
     elevation = dp(8).toFloat()
     outlineProvider = object : ViewOutlineProvider() {
       override fun getOutline(view: View, outline: android.graphics.Outline) {
@@ -92,15 +126,37 @@ class OverlayBubbleView(context: Context) : View(context) {
     circlePaint.color = if (pressed) palette.primaryDark else palette.primary
     canvas.drawCircle(cx, cy, radius, circlePaint)
 
-    ringPaint.color = palette.onPrimary
-    ringPaint.alpha = if (pressed) 70 else 36
+    val statusColor = when (statusState) {
+      "thinking" -> palette.info
+      "speaking" -> palette.success
+      else -> null
+    }
+    if (statusColor != null) {
+      ringPaint.color = statusColor
+      ringPaint.strokeWidth = dp(3).toFloat()
+    } else {
+      ringPaint.color = palette.onPrimary
+      ringPaint.alpha = if (pressed) 70 else 36
+      ringPaint.strokeWidth = dp(2).toFloat()
+    }
     canvas.drawCircle(cx, cy, radius - dp(1), ringPaint)
+    ringPaint.alpha = 255
 
     labelPaint.color = palette.onPrimary
     val label = "BD"
     labelPaint.getTextBounds(label, 0, label.length, textBounds)
     val baseline = cy - (labelPaint.ascent() + labelPaint.descent()) / 2f
     canvas.drawText(label, cx, baseline, labelPaint)
+
+    if (statusColor != null) {
+      val badgeRadius = dp(6).toFloat()
+      val badgeCx = cx + radius * 0.72f
+      val badgeCy = cy + radius * 0.72f
+      badgeBorderPaint.color = palette.surface
+      canvas.drawCircle(badgeCx, badgeCy, badgeRadius + dp(2), badgeBorderPaint)
+      badgePaint.color = statusColor
+      canvas.drawCircle(badgeCx, badgeCy, badgeRadius, badgePaint)
+    }
   }
 
   override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -109,11 +165,14 @@ class OverlayBubbleView(context: Context) : View(context) {
         isDown = true
         dragging = false
         pressed = true
+        longPressed = false
         downRawX = event.rawX
         downRawY = event.rawY
         lastRawX = event.rawX
         lastRawY = event.rawY
         invalidate()
+        removeCallbacks(longPressRunnable)
+        postDelayed(longPressRunnable, longPressTimeout)
         return true
       }
 
@@ -126,6 +185,7 @@ class OverlayBubbleView(context: Context) : View(context) {
         if (!dragging && hypot(dx.toDouble(), dy.toDouble()) > touchSlop) {
           dragging = true
           pressed = false
+          removeCallbacks(longPressRunnable)
           listener?.onBubbleDragStart(event.rawX, event.rawY)
         }
         if (dragging) {
@@ -143,11 +203,14 @@ class OverlayBubbleView(context: Context) : View(context) {
         isDown = false
         pressed = false
         invalidate()
+        removeCallbacks(longPressRunnable)
         val wasDragging = dragging
+        val wasLongPress = longPressed
         dragging = false
+        longPressed = false
         if (wasDragging) {
           listener?.onBubbleDragEnd(event.rawX, event.rawY)
-        } else {
+        } else if (!wasLongPress) {
           performClick()
         }
         return true
@@ -159,6 +222,8 @@ class OverlayBubbleView(context: Context) : View(context) {
           isDown = false
           dragging = false
           pressed = false
+          longPressed = false
+          removeCallbacks(longPressRunnable)
           invalidate()
           if (wasDragging) {
             listener?.onBubbleDragEnd(lastRawX, lastRawY)
