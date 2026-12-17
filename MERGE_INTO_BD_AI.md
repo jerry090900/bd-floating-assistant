@@ -3,16 +3,21 @@
 This guide is for a phone-only workflow. There is no Gradle or Android Studio
 step on your side. Copy two folders, add a few lines, and wire the adapter.
 
+The standalone app now has a real OpenAI-compatible chat adapter, streaming,
+Android system TTS, system STT, encrypted storage, notes and quick actions.
+BD-ai can keep its own chat/TTS stack by replacing only `createBdAiAdapter()`.
+
 ## 1. Copy the two folders
 
 Copy these folders from this repo into `jerry090900/BD-ai`:
 
-1. `src/floating/` -> `src/floating/`
-   (Keep the whole folder: `types.ts`, `tokens.ts`, `bridge.ts`,
-   `hostController.ts`, `floatingStore.ts`, `mockAdapter.ts`,
-   `playbackClock.ts`, `index.ts`.)
+1. `src/floating/` → `src/floating/`
+   Files: `types.ts`, `tokens.ts`, `settings.ts`, `errors.ts`, `sse.ts`,
+   `transport.ts`, `apiClient.ts`, `nativeAdapter.ts`, `hostController.ts`,
+   `floatingStore.ts`, `storage.ts`, `bridge.ts`, `mockAdapter.ts`,
+   `playbackClock.ts`, `index.ts`.
 
-2. `android/app/src/main/java/com/bdfloating/floating/` ->
+2. `android/app/src/main/java/com/bdfloating/floating/` →
    `android/app/src/main/java/com/jerry090900/bd/floating/`
 
    In every copied `.kt` file, change only the first line:
@@ -24,22 +29,48 @@ Copy these folders from this repo into `jerry090900/BD-ai`:
    package com.jerry090900.bd.floating
    ```
 
+   Kotlin files: `FloatingAssistantService.kt`, `OverlayAssistantCardView.kt`,
+   `OverlayBubbleView.kt`, `OverlayQuickMenuView.kt`,
+   `OverlayDismissTargetView.kt`, `FloatingAssistantModule.kt`,
+   `FloatingAssistantNetworkClient.kt`, `FloatingAssistantSecureStore.kt`,
+   `FloatingAssistantTts.kt`, `FloatingAssistantVoiceInput.kt`,
+   `FloatingAssistantEvents.kt`, `FloatingAssistantPalette.kt`,
+   `FloatingAssistantGeometry.kt`, `FloatingAssistantPackage.kt`.
+
 3. Also copy `android/app/src/main/res/drawable/ic_floating_notification.xml`
-   to `android/app/src/main/res/drawable/ic_floating_notification.xml` in BD-ai.
+   and `ic_launcher_floating.xml` to the same `res/drawable` folder in BD-ai.
+
+No new npm or Gradle dependencies are needed: networking uses
+`HttpURLConnection`, storage uses the Android Keystore, and TTS/STT use Android
+system APIs. Keep `androidx.core:core-ktx` in BD-ai (it already has it).
 
 Do not copy `MainActivity.kt`, `MainApplication.kt`, `App.tsx`, or Gradle files
 from this standalone app. BD-ai already has its own.
 
 ## 2. Add these lines to `android/app/src/main/AndroidManifest.xml`
 
-Inside `<manifest>`, make sure these permissions exist (BD-ai already has most
-of them; add the missing ones only):
+Inside `<manifest>`, make sure these permissions exist:
 
 ```xml
 <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+<uses-permission android:name="android.permission.RECORD_AUDIO" />
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+```
+
+Add package visibility queries (needed on Android 11+ for system TTS and speech
+recognition):
+
+```xml
+<queries>
+  <intent>
+    <action android:name="android.intent.action.TTS_SERVICE" />
+  </intent>
+  <intent>
+    <action android:name="android.speech.RecognitionService" />
+  </intent>
+</queries>
 ```
 
 Inside `<application>`, add this service block:
@@ -81,93 +112,93 @@ PackageList(this).packages.apply {
 That registers the native module name `FloatingAssistantModule`. The JS bridge
 already looks for that name.
 
-## 4. Replace the mock with real BD-ai wiring
+## 4. Replace the standalone adapter with BD-ai wiring
 
-Create one new file: `src/floating/bdAiAdapter.ts`.
+The standalone app uses `createNativeAdapter()` (OpenAI-compatible API +
+Android system TTS). In BD-ai, keep `connectFloatingHost()` and replace only
+the adapter returned by `createBdAiAdapter()` in `hostController.ts`.
+
+Host contract changes since V1:
+
+- `onAsk(prompt, onChunk?, context?)` gets an optional `context`:
+  `{ history: FloatingChatMessage[]; systemPrompt: string }` (already trimmed
+  to 20 messages and composed with notes). Call `onChunk(delta)` as text arrives
+  if you want streaming in the card; resolve with the final reply text.
+- `onStopAsk?()` aborts only the active chat request.
+- `onStopSpeak?()` stops only speech. `onStop()` stops both.
+- `onSpeak(text, onProgress?)` still resolves when speech ends and reports
+  `{ elapsedSec, durationSec, playing }`.
+
+Create `src/floating/bdAiAdapter.ts`:
 
 ```ts
 // src/floating/bdAiAdapter.ts
 import { floatingBridge } from './bridge';
-import { resolveCapability } from '../services/providers/capabilityRouter';
-import { useTtsPlayerStore } from '../stores/ttsPlayerStore';
 import type { FloatingHostAdapter } from './types';
 
 export function createBdAiAdapter(options: {
   /**
-   * Your existing BD-ai chat send, wrapped so it resolves with the reply text.
-   * BD-ai already sends chat turns in
-   * src/screens/ChatScreen/useChatGenerationActions.ts (handleSendFn).
-   * Call that same path with `prompt` and resolve with the final assistant text.
+   * Run the normal BD-ai chat turn and resolve with the final assistant text.
+   * Call onChunk(delta) for streaming updates if your chat path supports it.
    */
-  askInBdAi: (prompt: string) => Promise<string>;
+  askInBdAi: (
+    prompt: string,
+    context: { history: { role: string; content: string }[]; systemPrompt: string },
+    onChunk?: (delta: string) => void,
+  ) => Promise<string>;
+  /** Optional: abort the active BD-ai chat request. */
+  stopAskInBdAi?: () => void;
+  /** Start BD-ai speech and report progress. Resolve when playback ends. */
+  speakInBdAi: (
+    text: string,
+    onProgress?: (p: { elapsedSec: number; durationSec: number; playing: boolean }) => void,
+  ) => Promise<void>;
+  /** Stop BD-ai speech only. */
+  stopSpeakInBdAi: () => void;
 }): FloatingHostAdapter {
   let activeSpeakId = 0;
 
   return {
-    async onAsk(prompt, onChunk) {
+    async onAsk(prompt, onChunk, context) {
       // BD-AI MERGE HOOK — onAsk -> capabilityRouter.ts / providerStore.ts
-      // Pick the configured remote or on-device provider for chat.
-      const route = await resolveCapability('chat');
-      console.log('[floating] chat route:', route.providerId, route.isRemote);
-
-      // Now run the normal BD-ai chat turn and return its reply text.
-      const reply = await options.askInBdAi(prompt);
-      onChunk?.(reply);
-      return reply;
+      return options.askInBdAi(
+        prompt,
+        {
+          history: context?.history ?? [],
+          systemPrompt: context?.systemPrompt ?? '',
+        },
+        onChunk,
+      );
     },
 
     onSpeak(text, onProgress) {
-      // BD-AI MERGE HOOK — onSpeak -> kokoroTts.ts
-      // Kokoro voice only: af_bella is the default; af_nicole is removed.
-      // There is ZERO Android system TTS fallback.
-      const store = useTtsPlayerStore.getState();
       const speakId = ++activeSpeakId;
-      store.setVoice('af_bella');
-
-      const words = text.trim().split(/\s+/).filter(Boolean).length;
-      const durationSec = Math.max(3, Math.ceil(words * 0.42));
-      store.start(`floating-${Date.now()}`, text);
-
-      return new Promise<void>(resolve => {
-        const emit = () => {
-          const state = useTtsPlayerStore.getState();
-          const elapsedSec = Math.min(
-            Math.max(0, state.elapsedSec ?? 0),
-            durationSec,
-          );
-          onProgress?.({
-            elapsedSec,
-            durationSec,
-            playing: state.speaking,
-          });
-        };
-
-        emit();
-        const unsubscribe = useTtsPlayerStore.subscribe(() => {
-          if (speakId !== activeSpeakId) {
-            unsubscribe();
-            resolve();
-            return;
-          }
-          emit();
-          const state = useTtsPlayerStore.getState();
-          if (!state.speaking && !state.loading) {
-            unsubscribe();
-            resolve();
-          }
-        });
+      return options.speakInBdAi(text, progress => {
+        if (speakId === activeSpeakId) {
+          onProgress?.(progress);
+        }
       });
     },
 
-    onStop() {
-      // BD-AI MERGE HOOK — onStop -> ttsPlayerStore.ts
+    onStopAsk() {
+      options.stopAskInBdAi?.();
+    },
+
+    onStopSpeak() {
       activeSpeakId++;
-      useTtsPlayerStore.getState().close();
+      options.stopSpeakInBdAi();
+    },
+
+    onStop() {
+      activeSpeakId++;
+      options.stopAskInBdAi?.();
+      options.stopSpeakInBdAi();
     },
 
     onClose() {
       activeSpeakId++;
-      useTtsPlayerStore.getState().close();
+      options.stopAskInBdAi?.();
+      options.stopSpeakInBdAi();
     },
 
     onOpenMainApp() {
@@ -178,56 +209,87 @@ export function createBdAiAdapter(options: {
 }
 ```
 
-Then edit `src/floating/hostController.ts` in BD-ai. Replace the body of
-`createBdAiAdapter()` (keep `createMockAdapter` import for the
-`MockFloatingAdapter` type):
+Then in `hostController.ts` replace `createBdAiAdapter()`:
 
 ```ts
 import { createBdAiAdapter as buildBdAiAdapter } from './bdAiAdapter';
-import { MockFloatingAdapter } from './mockAdapter';
+import { createNativeAdapter } from './nativeAdapter';
 
-// BD-AI MERGE HOOK: pass your existing BD-ai chat send function here.
 export function createBdAiAdapter(): FloatingHostAdapter {
   return buildBdAiAdapter({
-    askInBdAi: async (prompt: string) => {
-      // TODO: replace this one line with your chat send wrapper:
-      // call your existing handleSendFn/handleSend path with `prompt` and
-      // resolve with the final assistant message text.
+    // TODO: connect these three to BD-ai's existing chat + TTS stores.
+    askInBdAi: async (prompt, _context, onChunk) => {
       throw new Error('Connect askInBdAi to BD-ai chat send');
     },
+    stopAskInBdAi: () => {},
+    speakInBdAi: async () => {
+      throw new Error('Connect speakInBdAi to BD-ai TTS');
+    },
+    stopSpeakInBdAi: () => {},
   });
 }
 ```
 
-Where to call it in BD-ai: keep `connectFloatingHost()` running once at app
-level (inside `App.tsx`, next to your other root effects). Add the permission
-and theme controls from this repo's `App.tsx` as a small "Floating assistant"
-settings section, or copy the whole `ControlScreen` from `App.tsx` into its own
-screen and call `floatingBridge.startOverlay(themeMode)` from the visible
-screen. Android 15-17 requires starting the foreground service from a visible
-Activity.
+Keep the `createNativeAdapter` import only if you still want the standalone
+adapter as a fallback. If BD-ai's Kokoro rule applies (af_bella default,
+af_nicole removed, zero Android system TTS fallback), implement `speakInBdAi`
+with BD-ai's TTS store. The native `FloatingAssistantTts` helper exists only
+for the standalone app; BD-ai can leave it unused.
+
+### What the host controller now emits and listens to
+
+Native → JS events (all added in `src/floating/bridge.ts`):
+
+- `ask`, `speak`, `toggleSpeak`, `stop`, `close`, `openApp` (same as V1)
+- `newChat` — clear history everywhere
+- `paste` — read clipboard, then `floatingBridge.submitPrompt(text)` to ask
+- `cycleModel` — JS cycles the active favorite model and calls
+  `floatingBridge.setModelLabel(model)` + `showStatus(...)`
+- `remember` `{ prompt, reply }` — JS saves a note with `persistNotes`
+- `voiceError` `{ message }` — optional status text
+
+JS → native bridge calls (all in `FloatingAssistantModule`):
+
+- Overlay: `startOverlay(theme, modelLabel)`, `stopOverlay`, `setTheme`,
+  `getStatus`, `openOverlaySettings`, `openMainApp`
+- Card: `sendReply`, `sendStreamChunk`, `sendAskFailed`, `sendPlayback`,
+  `sendPlaybackStopped`, `setBubbleState`, `setModelLabel`, `showStatus`,
+  `clearConversation`, `submitPrompt`
+- Chat streaming: `streamChat(requestId, url, apiKey, bodyJson)`,
+  `abortStream(requestId)`
+- Speech: `speakText(requestId, text)`, `stopSpeaking`
+- Storage / clipboard / permission: `readSecureValue`, `writeSecureValue`,
+  `readClipboard`, `requestNotificationPermission`, `requestAudioPermission`
+
+If BD-ai does not copy the standalone settings screen, persist settings, notes
+and history with BD-ai's own storage instead of `src/floating/storage.ts`; the
+store actions (`setSettings`, `addNote`, `beginAsk`, `completeAsk`, `failAsk`,
+`clearMessages`) stay the same.
 
 ## 5. Theme
 
 `src/floating/tokens.ts` already uses BD-ai's exact token names and values
 (`text`, `textSecondary`, `textMuted`, `surface`, `background`, `primary`,
 `onPrimary`, `border`, `error`). There is no `textPrimary` token. Every
-TextView in the Kotlin overlay sets an explicit `textColor`, so Dark Mode never
-falls back to black text. The Kotlin palette lives in
-`FloatingAssistantPalette.kt`; keep it in sync if BD-ai palette values change.
+TextView and chip in the Kotlin overlay sets an explicit `textColor` from
+`FloatingAssistantPalette`, so Dark Mode never falls back to black text. Link
+spans use `palette.primary`, which passes WCAG AA on `surface` in both themes.
+Keep `FloatingAssistantPalette.kt` in sync if BD-ai palette values change.
 
 ## 6. Things to check in BD-ai after merging
 
-- `handleSendFn` needs the chat conversation state. The simplest wrapper is a
-  function in your app root that calls the same send path as the chat input and
-  resolves when the assistant message text is ready.
-- `askInBdAi` must return plain text. Strip Markdown only if your overlay should
-  stay plain text; the card currently shows plain text.
-- `onSpeak` starts the existing BD-ai TTS store, which also controls BD-ai's own
-  read-aloud pill. That is expected until you decide how the two UIs should
-  coordinate.
-- Play/Pause in the overlay calls `onStop()` while speaking, and calls
-  `onSpeak()` to restart from the beginning. Pause-resume in the middle needs a
-  small BD-ai adapter change (the current host contract has no separate pause).
-- The "Open App" button uses the Android launcher intent for the package, so it
-  works for both the standalone app and BD-ai.
+- The card input is native; `onSend` arrives as an `ask` event with a fresh
+  `requestId`. Reply with `sendReply(requestId, finalText)` or stream with
+  `sendStreamChunk(requestId, accumulatedText)` then `sendReply`.
+- If your chat path has no streaming, do not call `onChunk`; the card shows
+  "Thinking…" and then the full reply. `settings.streaming` only affects the
+  standalone adapter.
+- `askInBdAi` must return plain text. The card renders plain text with
+  clickable links.
+- The card's **Mic** chip uses the native `SpeechRecognizer` and calls
+  `startAsk` inside the service, which emits the normal `ask` event. No extra
+  wiring is needed.
+- **Play/Pause** stops speech at the current position and Play restarts from
+  the beginning unless your adapter implements pause.
+- The **Open App** button and the long-press **Settings** action both use the
+  Android launcher intent for the package.

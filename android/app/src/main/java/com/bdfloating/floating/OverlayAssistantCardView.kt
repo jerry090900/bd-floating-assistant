@@ -2,9 +2,15 @@ package com.bdfloating.floating
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.InputType
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.TextPaint
+import android.text.method.LinkMovementMethod
+import android.text.style.ClickableSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
@@ -13,6 +19,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.LinearLayout.LayoutParams
 import android.widget.ProgressBar
@@ -33,18 +40,29 @@ class OverlayAssistantCardView(
 
   interface Callbacks {
     fun onSend(prompt: String)
+    fun onStopGenerating()
     fun onPlayPause()
+    fun onNewChat()
+    fun onCopyReply()
+    fun onShareReply()
+    fun onPasteClipboard()
+    fun onVoiceToggle()
+    fun onRememberLast()
+    fun onCycleModel()
     fun onOpenApp()
+    fun onOpenLink(url: String)
     fun onCollapse()
     fun onClose()
   }
 
+  private val density = resources.displayMetrics.density
   private var palette: FloatingAssistantPalette = palette
 
   private val dotView: View
   private val titleView: TextView
   private val collapseButton: TextView
   private val closeButton: TextView
+  private val statusView: TextView
   private val scrollView: ScrollView
   private val replyView: TextView
   private val input: EditText
@@ -53,6 +71,14 @@ class OverlayAssistantCardView(
   private val timerView: TextView
   private val progressBar: ProgressBar
   private val openAppButton: TextView
+  private val micButton: TextView
+  private val modelButton: TextView
+  private val chipButtons = ArrayList<TextView>()
+
+  private var generating = false
+  private var listening = false
+  private var statusIsError = false
+  private var rawReplyText = ""
 
   init {
     orientation = VERTICAL
@@ -81,6 +107,16 @@ class OverlayAssistantCardView(
     header.addView(closeButton, LayoutParams(dp(44), dp(44)))
     addView(header, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
+    // Transient status line (Copied, Listening, errors…).
+    statusView = TextView(context).apply {
+      text = ""
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+      maxLines = 2
+      visibility = View.GONE
+      setPadding(0, dp(2), 0, 0)
+    }
+    addView(statusView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
     // Scrollable reply area with a fixed max height so the card stays compact.
     scrollView = ScrollView(context).apply {
       isFillViewport = false
@@ -89,7 +125,7 @@ class OverlayAssistantCardView(
     replyView = TextView(context).apply {
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
       setLineSpacing(dp(3).toFloat(), 1f)
-      text = "Ask anything. Mock mode replies right away."
+      text = EMPTY_TEXT
     }
     scrollView.addView(
       replyView,
@@ -97,10 +133,10 @@ class OverlayAssistantCardView(
     )
     addView(
       scrollView,
-      LayoutParams(LayoutParams.MATCH_PARENT, dp(148)).apply { topMargin = dp(10) },
+      LayoutParams(LayoutParams.MATCH_PARENT, dp(148)).apply { topMargin = dp(8) },
     )
 
-    // Prompt input + Send.
+    // Prompt input + Send/Stop.
     val inputRow = LinearLayout(context).apply {
       orientation = HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
@@ -124,7 +160,7 @@ class OverlayAssistantCardView(
       }
     }
     inputRow.addView(input, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-    sendButton = makeTextButton("Send", isPrimary = true) { submitPrompt() }
+    sendButton = makeTextButton("Send", isPrimary = true) { onSendOrStop() }
     inputRow.addView(
       sendButton,
       LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
@@ -134,7 +170,7 @@ class OverlayAssistantCardView(
     addView(
       inputRow,
       LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-        topMargin = dp(10)
+        topMargin = dp(8)
       },
     )
 
@@ -165,7 +201,45 @@ class OverlayAssistantCardView(
     addView(
       playbackRow,
       LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-        topMargin = dp(10)
+        topMargin = dp(8)
+      },
+    )
+
+    // Action chips in a horizontal scroller.
+    val chipScroll = HorizontalScrollView(context).apply {
+      isHorizontalScrollBarEnabled = false
+      isFillViewport = true
+    }
+    val chipRow = LinearLayout(context).apply {
+      orientation = HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+    }
+    fun addChip(button: TextView) {
+      chipButtons.add(button)
+      chipRow.addView(
+        button,
+        LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+          marginEnd = dp(6)
+        },
+      )
+    }
+    addChip(makeChipButton("Copy", "Copy reply") { callbacks.onCopyReply() })
+    addChip(makeChipButton("Share", "Share reply") { callbacks.onShareReply() })
+    addChip(makeChipButton("Paste", "Use clipboard as question") { callbacks.onPasteClipboard() })
+    addChip(makeChipButton("New", "New chat") { callbacks.onNewChat() })
+    micButton = makeChipButton("Mic", "Voice input") { callbacks.onVoiceToggle() }
+    addChip(micButton)
+    addChip(makeChipButton("Remember", "Remember this reply") { callbacks.onRememberLast() })
+    modelButton = makeChipButton("Model", "Switch model") { callbacks.onCycleModel() }
+    addChip(modelButton)
+    chipScroll.addView(
+      chipRow,
+      FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT),
+    )
+    addView(
+      chipScroll,
+      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+        topMargin = dp(8)
       },
     )
 
@@ -230,6 +304,29 @@ class OverlayAssistantCardView(
       tag = if (isPrimary) "primary" else "secondary"
     }
 
+  private fun makeChipButton(label: String, description: String, onClick: () -> Unit): TextView =
+    TextView(context).apply {
+      text = label
+      contentDescription = description
+      gravity = Gravity.CENTER
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+      setTypeface(typeface, Typeface.BOLD)
+      setPadding(dp(10), dp(7), dp(10), dp(7))
+      minHeight = dp(36)
+      isClickable = true
+      isFocusable = true
+      isAllCaps = false
+      setOnClickListener { onClick() }
+    }
+
+  private fun onSendOrStop() {
+    if (generating) {
+      callbacks.onStopGenerating()
+    } else {
+      submitPrompt()
+    }
+  }
+
   private fun submitPrompt() {
     val prompt = input.text?.toString()?.trim().orEmpty()
     if (prompt.isEmpty()) {
@@ -239,6 +336,19 @@ class OverlayAssistantCardView(
     callbacks.onSend(prompt)
   }
 
+  private fun styleSendButton() {
+    if (generating) {
+      sendButton.text = "Stop"
+      sendButton.contentDescription = "Stop generating"
+      sendButton.setBackground(rounded(dp(12), palette.error, palette.error, 0))
+    } else {
+      sendButton.text = "Send"
+      sendButton.contentDescription = "Send prompt"
+      sendButton.setBackground(rounded(dp(12), palette.primary, palette.primary, 0))
+    }
+    sendButton.setTextColor(palette.onPrimary)
+  }
+
   fun applyPalette(newPalette: FloatingAssistantPalette) {
     palette = newPalette
     setBackground(rounded(dp(18), palette.surface, palette.border, dp(1)))
@@ -246,6 +356,7 @@ class OverlayAssistantCardView(
     titleView.setTextColor(palette.text)
     collapseButton.setTextColor(palette.textSecondary)
     closeButton.setTextColor(palette.textSecondary)
+    statusView.setTextColor(if (statusIsError) palette.error else palette.textSecondary)
     replyView.setTextColor(palette.text)
     scrollView.setBackgroundColor(palette.surface)
     input.setTextColor(palette.text)
@@ -255,21 +366,94 @@ class OverlayAssistantCardView(
     progressBar.progressTintList = ColorStateList.valueOf(palette.primary)
     progressBar.progressBackgroundTintList = ColorStateList.valueOf(palette.borderLight)
 
-    val buttonViews = listOf(sendButton, playPauseButton, openAppButton)
-    buttonViews.forEach { button ->
-      if (button.tag == "primary") {
-        button.setBackground(rounded(dp(12), palette.primary, palette.primary, 0))
-        button.setTextColor(palette.onPrimary)
-      } else {
-        button.setBackground(rounded(dp(12), palette.surfaceLight, palette.border, dp(1)))
-        button.setTextColor(palette.text)
-      }
+    styleSendButton()
+    val secondaryButtons = listOf(playPauseButton, openAppButton)
+    secondaryButtons.forEach { button ->
+      button.setBackground(rounded(dp(12), palette.surfaceLight, palette.border, dp(1)))
+      button.setTextColor(palette.text)
+    }
+    chipButtons.forEach { chip ->
+      chip.setBackground(rounded(dp(12), palette.surfaceLight, palette.border, dp(1)))
+      chip.setTextColor(palette.text)
+    }
+    micButton.setTextColor(if (listening) palette.error else palette.text)
+    if (rawReplyText.isNotEmpty()) {
+      renderReplyText(rawReplyText)
     }
   }
 
   fun setReplyText(text: String) {
-    replyView.text = text
+    rawReplyText = text
+    renderReplyText(text)
+  }
+
+  private fun renderReplyText(text: String) {
+    val spannable = SpannableString(text)
+    for (match in URL_REGEX.findAll(text)) {
+      val raw = match.value.trimEnd('.', ',', ')', ']', '}', ';', ':', '\'', '"')
+      if (raw.isEmpty()) {
+        continue
+      }
+      val start = match.range.first
+      val end = start + raw.length
+      val target = if (raw.startsWith("www.", ignoreCase = true)) "https://$raw" else raw
+      spannable.setSpan(
+        object : ClickableSpan() {
+          override fun onClick(widget: View) {
+            callbacks.onOpenLink(target)
+          }
+
+          override fun updateDrawState(ds: TextPaint) {
+            ds.color = palette.primary
+            ds.isUnderline = true
+          }
+        },
+        start,
+        end,
+        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+      )
+    }
+    replyView.text = spannable
+    replyView.movementMethod = LinkMovementMethod.getInstance()
+    replyView.linksClickable = true
+    replyView.highlightColor = Color.TRANSPARENT
     scrollView.post { scrollView.fullScroll(View.FOCUS_DOWN) }
+  }
+
+  fun setStatus(text: String, isError: Boolean) {
+    statusIsError = isError
+    val clean = text.trim()
+    if (clean.isEmpty()) {
+      statusView.visibility = View.GONE
+      statusView.text = ""
+      return
+    }
+    statusView.text = clean
+    statusView.setTextColor(if (isError) palette.error else palette.textSecondary)
+    statusView.visibility = View.VISIBLE
+  }
+
+  fun setGenerating(value: Boolean) {
+    generating = value
+    styleSendButton()
+  }
+
+  fun setListening(value: Boolean) {
+    listening = value
+    micButton.text = if (value) "Stop mic" else "Mic"
+    micButton.contentDescription = if (value) "Stop voice input" else "Voice input"
+    micButton.setTextColor(if (value) palette.error else palette.text)
+  }
+
+  fun setModelLabel(label: String) {
+    val clean = label.trim().ifEmpty { "Model" }
+    modelButton.text = if (clean.length > 18) "${clean.take(16)}…" else clean
+    modelButton.contentDescription = "Switch model. Current: $clean"
+  }
+
+  fun setInputText(text: String) {
+    input.setText(text)
+    input.setSelection(input.text?.length ?: 0)
   }
 
   fun updatePlayback(elapsedSec: Double, durationSec: Double, playing: Boolean) {
@@ -314,5 +498,7 @@ class OverlayAssistantCardView(
 
   companion object {
     private const val PROGRESS_MAX = 1000
+    const val EMPTY_TEXT = "Ask anything. Tap Mic to talk, or type below."
+    private val URL_REGEX = Regex("(?i)\\b(?:https?://|www\\.)[^\\s<>\"']+")
   }
 }
