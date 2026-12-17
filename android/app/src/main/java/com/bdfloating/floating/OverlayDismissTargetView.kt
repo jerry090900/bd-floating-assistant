@@ -28,7 +28,6 @@ class OverlayDismissTargetView(context: Context) : View(context) {
 
   val targetSizePx: Int = dp(62)
 
-  private val density = resources.displayMetrics.density
   private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
   private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
   private val crossPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -38,7 +37,7 @@ class OverlayDismissTargetView(context: Context) : View(context) {
   private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     textAlign = Paint.Align.CENTER
     typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    textSize = sp(10)
+    textSize = sp(10f)
   }
 
   private fun dp(value: Int): Int =
@@ -76,7 +75,7 @@ class OverlayDismissTargetView(context: Context) : View(context) {
     canvas.drawLine(cx - arm, cy - arm, cx + arm, cy + arm, crossPaint)
     canvas.drawLine(cx + arm, cy - arm, cx - arm, cy + arm, crossPaint)
 
-    // Tiny "Drop to stop" label under the X.
+    // Tiny "Stop" label under the X.
     labelPaint.color = withAlpha(Color.WHITE, (170 + 85 * hoverAmount).toInt().coerceIn(0, 255))
     canvas.drawText("Stop", cx, height - dp(2).toFloat(), labelPaint)
   }
