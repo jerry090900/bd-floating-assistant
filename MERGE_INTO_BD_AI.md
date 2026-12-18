@@ -12,10 +12,10 @@ BD-ai can keep its own chat/TTS stack by replacing only `createBdAiAdapter()`.
 Copy these folders from this repo into `jerry090900/BD-ai`:
 
 1. `src/floating/` → `src/floating/`
-   Files: `types.ts`, `tokens.ts`, `settings.ts`, `errors.ts`, `sse.ts`,
-   `transport.ts`, `apiClient.ts`, `nativeAdapter.ts`, `hostController.ts`,
-   `floatingStore.ts`, `storage.ts`, `bridge.ts`, `mockAdapter.ts`,
-   `playbackClock.ts`, `index.ts`.
+   Files: `types.ts`, `tokens.ts`, `settings.ts`, `providers.ts`, `errors.ts`,
+   `sse.ts`, `transport.ts`, `apiClient.ts`, `nativeAdapter.ts`,
+   `hostController.ts`, `floatingStore.ts`, `storage.ts`, `bridge.ts`,
+   `mockAdapter.ts`, `playbackClock.ts`, `index.ts`.
 
 2. `android/app/src/main/java/com/bdfloating/floating/` →
    `android/app/src/main/java/com/jerry090900/bd/floating/`
@@ -34,11 +34,22 @@ Copy these folders from this repo into `jerry090900/BD-ai`:
    `OverlayDismissTargetView.kt`, `FloatingAssistantModule.kt`,
    `FloatingAssistantNetworkClient.kt`, `FloatingAssistantSecureStore.kt`,
    `FloatingAssistantTts.kt`, `FloatingAssistantVoiceInput.kt`,
-   `FloatingAssistantEvents.kt`, `FloatingAssistantPalette.kt`,
-   `FloatingAssistantGeometry.kt`, `FloatingAssistantPackage.kt`.
+   `FloatingAssistantDeviG.kt`, `FloatingAssistantEvents.kt`,
+   `FloatingAssistantPalette.kt`, `FloatingAssistantGeometry.kt`,
+   `FloatingAssistantPackage.kt`.
+
+   Also change the `R` import in `FloatingAssistantService.kt` and
+   `FloatingAssistantDeviG.kt` from `import com.bdfloating.R` to
+   `import com.jerry090900.bd.R`.
 
 3. Also copy `android/app/src/main/res/drawable/ic_floating_notification.xml`
    and `ic_launcher_floating.xml` to the same `res/drawable` folder in BD-ai.
+
+4. Copy the DeviG images from
+   `android/app/src/main/res/drawable-nodpi/` → `drawable-nodpi/` in BD-ai:
+   `devig_avatar.png`, `devig_idle.png`, `devig_thinking.png`,
+   `devig_speaking.png`, `devig_happy.png`. Keep the file names; the Kotlin
+   code looks them up by name through `FloatingAssistantDeviG.kt`.
 
 No new npm or Gradle dependencies are needed: networking uses
 `HttpURLConnection`, storage uses the Android Keystore, and TTS/STT use Android
@@ -266,7 +277,23 @@ and history with BD-ai's own storage instead of `src/floating/storage.ts`; the
 store actions (`setSettings`, `addNote`, `beginAsk`, `completeAsk`, `failAsk`,
 `clearMessages`) stay the same.
 
-## 5. Theme
+## 5. DeviG persona and visuals
+
+- `src/floating/apiClient.ts` exports `DEFAULT_SYSTEM_PROMPT` with the DeviG
+  persona (teasing, playful, helpful, English only). It is used when the
+  user's persona field is empty. Change that constant if BD-ai wants a
+  different default.
+- `src/floating/providers.ts` holds the OpenAI / OpenRouter / Groq / DeepSeek /
+  Custom presets. It is standalone settings UI data; BD-ai can keep it for its
+  own provider picker or ignore it and keep BD-ai's provider store.
+- Overlay visuals: `OverlayBubbleView` draws the circular `devig_avatar.png`
+  (falls back to a `BD` circle if the drawable is missing) and the card header
+  shows the DeviG portrait with Idle / Thinking / Speaking / Happy states.
+  The service drives those states through `setBubbleStateInternal()` and
+  `celebrateReply()` (happy for ~2.6 s after a reply). No extra wiring is
+  needed in BD-ai.
+
+## 6. Theme
 
 `src/floating/tokens.ts` already uses BD-ai's exact token names and values
 (`text`, `textSecondary`, `textMuted`, `surface`, `background`, `primary`,
@@ -276,7 +303,7 @@ TextView and chip in the Kotlin overlay sets an explicit `textColor` from
 spans use `palette.primary`, which passes WCAG AA on `surface` in both themes.
 Keep `FloatingAssistantPalette.kt` in sync if BD-ai palette values change.
 
-## 6. Things to check in BD-ai after merging
+## 7. Things to check in BD-ai after merging
 
 - The card input is native; `onSend` arrives as an `ask` event with a fresh
   `requestId`. Reply with `sendReply(requestId, finalText)` or stream with
