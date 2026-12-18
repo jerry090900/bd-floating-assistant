@@ -13,7 +13,16 @@ import { friendlyErrorMessage, isAbortError } from './errors';
 import { useFloatingStore } from './floatingStore';
 import { createNativeAdapter } from './nativeAdapter';
 import {
-  cycleFavoriteModel,
+  buildModelSwitchTargets,
+  getFallbackProfile,
+  nextModelSwitchTarget,
+  profileToSettings,
+  rememberRecentModel,
+  setActiveProfile,
+  updateProfile,
+} from './providerStore';
+import {
+  DEFAULT_TIMEOUT_MS,
   normalizeSettings,
   validateSettings,
 } from './settings';
@@ -21,6 +30,7 @@ import {
   hydrateFloatingStore,
   persistHistory,
   persistNotes,
+  persistProviderState,
   persistSettings,
 } from './storage';
 import type {
@@ -38,7 +48,30 @@ import type {
  * MERGE_INTO_BD_AI.md).
  */
 export function createBdAiAdapter(): FloatingHostAdapter {
-  return createNativeAdapter();
+  // BD-AI MERGE HOOK — provider profiles + fallback live in providerStore.ts.
+  return createNativeAdapter({
+    getSettings: () => useFloatingStore.getState().settings,
+    getFallbackSettings: () => {
+      const state = useFloatingStore.getState();
+      const fallback = getFallbackProfile(state.providerState);
+      if (!fallback) {
+        return null;
+      }
+      return normalizeSettings(
+        profileToSettings(fallback, state.settings),
+      );
+    },
+    onFallback: (_primary, fallback) => {
+      const message = `Main provider failed. Using backup: ${fallback.model || 'backup profile'}`;
+      useFloatingStore.getState().setStatusMessage(message);
+      if (isFloatingNativeAvailable()) {
+        floatingBridge.showStatus(message, false);
+        if (fallback.model) {
+          floatingBridge.setModelLabel(fallback.model);
+        }
+      }
+    },
+  });
 }
 
 export interface FloatingHostConnection {
@@ -408,23 +441,70 @@ export function connectFloatingHost(
     addFloatingEventListener<Record<string, never>>(
       FLOATING_EVENTS.cycleModel,
       () => {
-        const current = store.getState().settings;
-        if (current.favoriteModels.length === 0) {
-          showStatus('No favorite models saved. Add them in the app.', false);
+        const state = store.getState();
+        const providerState = state.providerState;
+        const targets = buildModelSwitchTargets(
+          providerState,
+          state.settings.favoriteModels,
+        );
+        if (targets.length === 0) {
+          showStatus('No models saved. Add one in the app.', false);
           return;
         }
-        const next = cycleFavoriteModel(
-          current.model,
-          current.favoriteModels,
+        const activeProfileId = providerState.activeProfileId;
+        const target = nextModelSwitchTarget(
+          targets,
+          activeProfileId,
+          state.settings.model,
         );
-        const updated = normalizeSettings({ ...current, model: next });
-        store.getState().setSettings(updated);
-        persistSettings(updated).catch(() => undefined);
-        if (isFloatingNativeAvailable()) {
-          floatingBridge.setModelLabel(next);
-          floatingBridge.showStatus(`Model: ${next}`, false);
+        if (!target) {
+          return;
         }
-        store.getState().setStatusMessage(`Model: ${next}`);
+        let nextProviderState = providerState;
+        if (target.profileId !== activeProfileId) {
+          nextProviderState = rememberRecentModel(
+            providerState,
+            target.profileId,
+            target.model,
+          );
+          nextProviderState = updateProfile(
+            nextProviderState,
+            target.profileId,
+            { model: target.model },
+          );
+          nextProviderState = setActiveProfile(
+            nextProviderState,
+            target.profileId,
+          );
+        } else {
+          nextProviderState = updateProfile(providerState, activeProfileId, {
+            model: target.model,
+          });
+          nextProviderState = rememberRecentModel(
+            nextProviderState,
+            activeProfileId,
+            target.model,
+          );
+        }
+        const profile = nextProviderState.profiles.find(
+          item => item.id === nextProviderState.activeProfileId,
+        );
+        if (!profile) {
+          return;
+        }
+        const updatedSettings = normalizeSettings({
+          ...profileToSettings(profile, state.settings),
+          timeoutMs: profile.timeoutMs || DEFAULT_TIMEOUT_MS,
+        });
+        store.getState().setProviderState(nextProviderState);
+        store.getState().setSettings(updatedSettings);
+        persistProviderState(nextProviderState).catch(() => undefined);
+        persistSettings(updatedSettings).catch(() => undefined);
+        if (isFloatingNativeAvailable()) {
+          floatingBridge.setModelLabel(target.label);
+          floatingBridge.showStatus(`Switched: ${target.label}`, false);
+        }
+        store.getState().setStatusMessage(`Switched: ${target.label}`);
       },
     ),
   );
