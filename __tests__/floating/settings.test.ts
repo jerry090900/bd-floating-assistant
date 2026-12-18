@@ -3,6 +3,7 @@ import {
   cycleFavoriteModel,
   DEFAULT_BASE_URL,
   DEFAULT_SETTINGS,
+  DEFAULT_TIMEOUT_MS,
   maskApiKey,
   normalizeBaseUrl,
   normalizeFavoriteModels,
@@ -34,6 +35,7 @@ describe('floating settings', () => {
   test('normalizes partial or corrupt settings safely', () => {
     expect(normalizeSettings(undefined)).toEqual(DEFAULT_SETTINGS);
     expect(DEFAULT_SETTINGS.baseUrl).toBe(DEFAULT_BASE_URL);
+    expect(DEFAULT_SETTINGS.timeoutMs).toBe(DEFAULT_TIMEOUT_MS);
     const normalized = normalizeSettings({
       baseUrl: ' api.example.com/v1 ',
       apiKey: '  sk-123  ',
@@ -49,8 +51,27 @@ describe('floating settings', () => {
       favoriteModels: ['a', 'b', 'c'],
       systemPrompt: 'Be kind',
       streaming: false,
+      protocol: 'openai-compatible',
+      reasoningEffort: 'default',
+      timeoutMs: DEFAULT_TIMEOUT_MS,
+      customHeaders: {},
     });
     expect(normalizeFavoriteModels('nope')).toEqual([]);
+    expect(
+      normalizeSettings({ apiKey: ' sk-abc\u200B\n' }).apiKey,
+    ).toBe('sk-abc');
+    expect(
+      normalizeSettings({ timeoutMs: 10 }).timeoutMs,
+    ).toBe(5000);
+  });
+
+  test('derives the protocol from known presets when missing', () => {
+    expect(
+      normalizeSettings({ baseUrl: 'https://api.anthropic.com/v1' }).protocol,
+    ).toBe('anthropic');
+    expect(
+      normalizeSettings({ baseUrl: 'http://localhost:11434' }).protocol,
+    ).toBe('ollama');
   });
 
   test('validates required fields and local URLs', () => {
@@ -77,6 +98,14 @@ describe('floating settings', () => {
       validateSettings({
         ...valid,
         baseUrl: 'http://192.168.0.5:8080/v1',
+        apiKey: '',
+      }),
+    ).toBeNull();
+    expect(
+      validateSettings({
+        ...valid,
+        baseUrl: 'https://ollama.example.com',
+        protocol: 'ollama',
         apiKey: '',
       }),
     ).toBeNull();

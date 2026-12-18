@@ -71,6 +71,10 @@ describe('floating theme tokens', () => {
       [colors.error, colors.surface],
       [colors.primary, colors.surface],
       [colors.success, colors.surface],
+      [colors.text, colors.surfaceLight],
+      [colors.textSecondary, colors.surfaceLight],
+      [colors.textMuted, colors.surfaceLight],
+      [colors.error, colors.surfaceLight],
     ];
     pairs.forEach(([foreground, background]) => {
       expect(contrastRatio(foreground, background)).toBeGreaterThanOrEqual(AA);
