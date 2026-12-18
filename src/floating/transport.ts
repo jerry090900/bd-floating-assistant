@@ -19,6 +19,8 @@ export interface ChatStreamRequest {
   url: string;
   apiKey: string;
   body: Record<string, unknown>;
+  /** Protocol headers (Anthropic x-api-key, custom headers, etc.). */
+  headers?: Record<string, string>;
 }
 
 export interface ChatStreamHandlers {
@@ -161,6 +163,7 @@ export function createNativeTransport(): ChatTransport {
           request.url,
           request.apiKey,
           JSON.stringify(request.body),
+          JSON.stringify(request.headers ?? {}),
         );
       } catch (error) {
         settle(() => handlers.onError(mapTransportError(error)));
@@ -239,6 +242,10 @@ export function createFetchTransport(
           if (request.apiKey) {
             headers.Authorization = `Bearer ${request.apiKey}`;
           }
+          if (request.headers) {
+            Object.assign(headers, request.headers);
+          }
+          headers['Content-Type'] = 'application/json';
           const response = await fetchImpl(request.url, {
             method: 'POST',
             headers,
@@ -253,7 +260,9 @@ export function createFetchTransport(
               // Ignore: the status code is enough to classify the error.
             }
             settle(() =>
-              handlers.onError(classifyHttpStatus(response.status, errorBody)),
+              handlers.onError(
+                classifyHttpStatus(response.status, errorBody, request.url),
+              ),
             );
             return;
           }
@@ -335,7 +344,8 @@ export function createFetchTransport(
               handlers.onError(
                 new FloatingApiError(
                   'bad_response',
-                  'The provider sent a response this app could not read.',
+                  `Malformed JSON from ${request.url}. The provider sent a response this app could not read.`,
+                  { url: request.url },
                 ),
               ),
             );
@@ -362,7 +372,9 @@ export function createFetchTransport(
           if (settled) {
             return;
           }
-          settle(() => handlers.onError(mapTransportError(error)));
+          settle(() =>
+            handlers.onError(mapTransportError(error, request.url)),
+          );
         }
       };
 

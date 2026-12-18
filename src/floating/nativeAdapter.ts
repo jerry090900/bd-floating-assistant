@@ -5,7 +5,11 @@ import {
   isFloatingNativeAvailable,
 } from './bridge';
 import { sendChat } from './apiClient';
-import { FloatingApiError, friendlyErrorMessage } from './errors';
+import {
+  FloatingApiError,
+  friendlyErrorMessage,
+  shouldUseFallback,
+} from './errors';
 import { useFloatingStore } from './floatingStore';
 import { createMockAdapter } from './mockAdapter';
 import type { FloatingSettings } from './settings';
@@ -20,6 +24,10 @@ import type {
 export interface NativeAdapterOptions {
   transport?: ChatTransport;
   getSettings?: () => FloatingSettings;
+  /** Optional backup provider, used on network error, timeout, 429 or 5xx. */
+  getFallbackSettings?: () => FloatingSettings | null;
+  /** Called when the backup provider takes over after a failure. */
+  onFallback?: (primary: FloatingSettings, fallback: FloatingSettings) => void;
 }
 
 export interface NativeFloatingAdapter extends FloatingHostAdapter {
@@ -169,21 +177,52 @@ export function createNativeAdapter(
   return {
     async onAsk(prompt, onChunk, context?: FloatingAskContext) {
       abortActiveAsk();
-      const chat = sendChat({
-        settings: getSettings(),
-        history: context?.history ?? [],
-        prompt,
-        systemPrompt: context?.systemPrompt ?? '',
-        transport,
-        onDelta: delta => onChunk?.(delta),
-      });
-      activeAbort = chat.abort;
-      try {
-        return await chat.promise;
-      } finally {
-        if (activeAbort === chat.abort) {
-          activeAbort = null;
+      const runOnce = async (settings: FloatingSettings): Promise<string> => {
+        let chunkCount = 0;
+        const chat = sendChat({
+          settings,
+          history: context?.history ?? [],
+          prompt,
+          systemPrompt: context?.systemPrompt ?? '',
+          transport,
+          onDelta: delta => {
+            chunkCount += 1;
+            onChunk?.(delta);
+          },
+        });
+        activeAbort = chat.abort;
+        try {
+          return await chat.promise;
+        } catch (error) {
+          if (error instanceof FloatingApiError && chunkCount === 0) {
+            (error as FloatingApiError & { noChunks?: boolean }).noChunks =
+              true;
+          }
+          throw error;
+        } finally {
+          if (activeAbort === chat.abort) {
+            activeAbort = null;
+          }
         }
+      };
+
+      const primary = getSettings();
+      try {
+        return await runOnce(primary);
+      } catch (error) {
+        const fallback = options.getFallbackSettings?.() ?? null;
+        const canFallback =
+          fallback !== null &&
+          shouldUseFallback(error) &&
+          (error as FloatingApiError & { noChunks?: boolean }).noChunks === true &&
+          (fallback.baseUrl !== primary.baseUrl ||
+            fallback.model !== primary.model ||
+            fallback.protocol !== primary.protocol);
+        if (!canFallback || fallback === null) {
+          throw error;
+        }
+        options.onFallback?.(primary, fallback);
+        return runOnce(fallback);
       }
     },
 
