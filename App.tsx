@@ -5,39 +5,22 @@ import {
   ScrollView,
   StatusBar,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   View,
 } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { testConnection } from './src/floating/apiClient';
 import {
   floatingBridge,
   isFloatingNativeAvailable,
 } from './src/floating/bridge';
-import { FloatingApiError, friendlyErrorMessage } from './src/floating/errors';
 import { useFloatingStore } from './src/floating/floatingStore';
 import { connectFloatingHost } from './src/floating/hostController';
 import {
-  FLOATING_PROVIDERS,
-  findProviderByBaseUrl,
-  getProviderPreset,
-  providerNameForBaseUrl,
-  type FloatingProviderId,
-} from './src/floating/providers';
-import {
-  maskApiKey,
-  MAX_FAVORITE_MODELS,
-  normalizeSettings,
-  toggleFavoriteModel,
-  validateSettings,
-} from './src/floating/settings';
-import {
-  persistHistory,
-  persistNotes,
-  persistSettings,
-} from './src/floating/storage';
+  ProviderPanel,
+  type ConnectionBanner,
+} from './src/floating/ProviderPanel';
+import { persistHistory, persistNotes } from './src/floating/storage';
 import {
   FLOATING_RADIUS,
   FLOATING_SPACING,
@@ -138,59 +121,6 @@ function PermissionRow({
   );
 }
 
-function Field({
-  label,
-  value,
-  onChangeText,
-  colors,
-  placeholder,
-  secureTextEntry,
-  keyboardType,
-  multiline,
-  testID,
-}: {
-  label: string;
-  value: string;
-  onChangeText: (text: string) => void;
-  colors: FloatingThemeColors;
-  placeholder?: string;
-  secureTextEntry?: boolean;
-  keyboardType?: 'default' | 'url';
-  multiline?: boolean;
-  testID?: string;
-}): React.JSX.Element {
-  return (
-    <View style={styles.field}>
-      <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
-        {label}
-      </Text>
-      <TextInput
-        testID={testID}
-        value={value}
-        onChangeText={onChangeText}
-        placeholder={placeholder}
-        placeholderTextColor={colors.textMuted}
-        selectionColor={colors.primary}
-        secureTextEntry={secureTextEntry}
-        keyboardType={keyboardType ?? 'default'}
-        autoCapitalize="none"
-        autoCorrect={false}
-        multiline={multiline}
-        textAlignVertical={multiline ? 'top' : 'center'}
-        style={[
-          styles.input,
-          multiline ? styles.inputMultiline : null,
-          {
-            color: colors.text,
-            backgroundColor: colors.surfaceLight,
-            borderColor: colors.border,
-          },
-        ]}
-      />
-    </View>
-  );
-}
-
 function ControlScreen(): React.JSX.Element {
   const insets = useSafeAreaInsets();
   const themeMode = useFloatingStore(state => state.themeMode);
@@ -208,31 +138,12 @@ function ControlScreen(): React.JSX.Element {
   const setStatusMessage = useFloatingStore(state => state.setStatusMessage);
   const colors = getFloatingColors(themeMode);
 
-  const [baseUrl, setBaseUrl] = useState(settings.baseUrl);
-  const [apiKey, setApiKey] = useState(settings.apiKey);
-  const [model, setModel] = useState(settings.model);
-  const [systemPrompt, setSystemPrompt] = useState(settings.systemPrompt);
-  const [streaming, setStreaming] = useState(settings.streaming);
-  const [showKey, setShowKey] = useState(false);
-  const [settingsMessage, setSettingsMessage] = useState('');
-  const [settingsError, setSettingsError] = useState(false);
-  const [testing, setTesting] = useState(false);
   const [noteInput, setNoteInput] = useState('');
-  const [providerId, setProviderId] = useState<FloatingProviderId>(() =>
-    findProviderByBaseUrl(settings.baseUrl),
-  );
-  const [connectionStatus, setConnectionStatus] = useState<
-    'idle' | 'testing' | 'connected' | 'invalid'
-  >('idle');
-
-  useEffect(() => {
-    setBaseUrl(settings.baseUrl);
-    setApiKey(settings.apiKey);
-    setModel(settings.model);
-    setSystemPrompt(settings.systemPrompt);
-    setStreaming(settings.streaming);
-    setProviderId(findProviderByBaseUrl(settings.baseUrl));
-  }, [settings]);
+  const [banner, setBanner] = useState<ConnectionBanner>({
+    title: 'API key needed',
+    body: 'Pick a provider profile, paste your API key, and save. Models load automatically.',
+    tone: 'warning',
+  });
 
   const refreshStatus = useCallback(async () => {
     const status = await floatingBridge.getStatus();
@@ -379,132 +290,6 @@ function ControlScreen(): React.JSX.Element {
     [nativeStatus.overlayRunning, setStatusMessage, setThemeMode],
   );
 
-  const buildFormSettings = useCallback(
-    () =>
-      normalizeSettings({
-        baseUrl,
-        apiKey,
-        model,
-        favoriteModels: useFloatingStore.getState().settings.favoriteModels,
-        systemPrompt,
-        streaming,
-      }),
-    [apiKey, baseUrl, model, streaming, systemPrompt],
-  );
-
-  const handleSaveSettings = useCallback(async () => {
-    const next = buildFormSettings();
-    const validation = validateSettings(next);
-    if (validation) {
-      setConnectionStatus('idle');
-      setSettingsError(true);
-      setSettingsMessage(validation.message);
-      return;
-    }
-    useFloatingStore.getState().setSettings(next);
-    await persistSettings(next);
-    if (isFloatingNativeAvailable()) {
-      floatingBridge.setModelLabel(next.model);
-    }
-    setSettingsError(false);
-    setSettingsMessage(`Saved. Active model: ${next.model}`);
-    setStatusMessage('Settings saved.');
-  }, [buildFormSettings, setStatusMessage]);
-
-  const handleTestConnection = useCallback(async () => {
-    const next = buildFormSettings();
-    setTesting(true);
-    setConnectionStatus('testing');
-    setSettingsMessage('Testing connection…');
-    setSettingsError(false);
-    try {
-      const reply = await testConnection(next);
-      setConnectionStatus('connected');
-      setSettingsMessage(`Connected. Model replied: "${reply}"`);
-    } catch (error) {
-      const isAuth =
-        error instanceof FloatingApiError && error.code === 'auth';
-      setConnectionStatus(isAuth ? 'invalid' : 'idle');
-      setSettingsError(true);
-      setSettingsMessage(friendlyErrorMessage(error));
-    } finally {
-      setTesting(false);
-    }
-  }, [buildFormSettings]);
-
-  const handleSelectProvider = useCallback((nextId: FloatingProviderId) => {
-    setProviderId(nextId);
-    setConnectionStatus('idle');
-    setSettingsMessage('');
-    if (nextId === 'custom') {
-      return;
-    }
-    const preset = getProviderPreset(nextId);
-    setBaseUrl(preset.baseUrl);
-    setModel(current =>
-      preset.models.includes(current) ? current : preset.models[0] ?? current,
-    );
-  }, []);
-
-  const handleSelectModel = useCallback((nextModel: string) => {
-    setModel(nextModel);
-    setConnectionStatus('idle');
-    setSettingsMessage('');
-  }, []);
-
-  const handleAddFavorite = useCallback(async () => {
-    const currentModel = model.trim();
-    if (!currentModel) {
-      return;
-    }
-    const base = normalizeSettings({
-      ...useFloatingStore.getState().settings,
-      model: currentModel,
-    });
-    if (
-      !base.favoriteModels.includes(currentModel) &&
-      base.favoriteModels.length >= MAX_FAVORITE_MODELS
-    ) {
-      setSettingsError(true);
-      setSettingsMessage(
-        `You can save up to ${MAX_FAVORITE_MODELS} favorite models. Remove one first.`,
-      );
-      return;
-    }
-    const next = toggleFavoriteModel(base, currentModel);
-    useFloatingStore.getState().setSettings(next);
-    await persistSettings(next);
-    setSettingsError(false);
-    setSettingsMessage(
-      next.favoriteModels.includes(currentModel)
-        ? `Saved ${currentModel} to favorites.`
-        : `Removed ${currentModel} from favorites.`,
-    );
-  }, [model]);
-
-  const handleUseFavorite = useCallback(async (favorite: string) => {
-    const current = useFloatingStore.getState().settings;
-    const next = normalizeSettings({ ...current, model: favorite });
-    useFloatingStore.getState().setSettings(next);
-    await persistSettings(next);
-    if (isFloatingNativeAvailable()) {
-      floatingBridge.setModelLabel(favorite);
-    }
-    setModel(favorite);
-    setSettingsError(false);
-    setSettingsMessage(`Active model: ${favorite}`);
-  }, []);
-
-  const handleRemoveFavorite = useCallback(async (favorite: string) => {
-    const next = toggleFavoriteModel(
-      useFloatingStore.getState().settings,
-      favorite,
-    );
-    useFloatingStore.getState().setSettings(next);
-    await persistSettings(next);
-    setSettingsMessage(`Removed ${favorite} from favorites.`);
-  }, []);
-
   const handleAddNote = useCallback(async () => {
     const clean = noteInput.trim();
     if (!clean) {
@@ -530,45 +315,14 @@ function ControlScreen(): React.JSX.Element {
   const notificationCaption = nativeStatus.notificationsRuntimeRequired
     ? 'Ongoing notification with Stop reply, New chat, Close'
     : 'Ongoing notification with quick actions';
-  const selectedProvider = getProviderPreset(providerId);
-  const formValidation = validateSettings(
-    normalizeSettings({ baseUrl, apiKey, model }),
-  );
-  const formReady = formValidation === null;
-  const bannerTitle =
-    connectionStatus === 'testing'
-      ? 'Testing…'
-      : connectionStatus === 'connected'
-        ? 'Connected'
-        : connectionStatus === 'invalid'
-          ? 'Invalid key'
-          : formReady
-            ? 'API ready'
-            : 'API key needed';
   const bannerColor =
-    connectionStatus === 'testing'
-      ? colors.info
-      : connectionStatus === 'connected'
+    banner.tone === 'error'
+      ? colors.error
+      : banner.tone === 'success'
         ? colors.success
-        : connectionStatus === 'invalid'
-          ? colors.error
-          : formReady
-            ? colors.success
-            : colors.warning;
-  const providerLabel = providerNameForBaseUrl(baseUrl);
-  const bannerBody =
-    connectionStatus === 'testing'
-      ? `Sending a tiny test message to ${providerLabel}…`
-      : connectionStatus === 'connected'
-        ? `Connected to ${providerLabel}. Active model: ${settings.model}`
-        : connectionStatus === 'invalid'
-          ? `The provider rejected the API key. Check the key for ${providerLabel}.`
-          : formReady
-            ? `Model: ${settings.model} · ${settings.baseUrl} · Key: ${maskApiKey(
-                settings.apiKey,
-              )}`
-            : formValidation?.message ||
-              'Pick a provider preset below, add your API key, then save.';
+        : banner.tone === 'info'
+          ? colors.info
+          : colors.warning;
 
   return (
     <View style={[styles.screen, { backgroundColor: colors.background }]}>
@@ -602,11 +356,15 @@ function ControlScreen(): React.JSX.Element {
               borderColor: bannerColor,
             },
           ]}>
-          <Text style={[styles.noteTitle, { color: bannerColor }]}>
-            {bannerTitle}
+          <Text
+            testID="connection-banner-title"
+            style={[styles.noteTitle, { color: bannerColor }]}>
+            {banner.title}
           </Text>
-          <Text style={[styles.noteBody, { color: colors.textSecondary }]}>
-            {bannerBody}
+          <Text
+            testID="connection-banner-body"
+            style={[styles.noteBody, { color: colors.textSecondary }]}>
+            {banner.body}
           </Text>
         </View>
 
@@ -633,7 +391,11 @@ function ControlScreen(): React.JSX.Element {
             title="Notifications"
             caption={notificationCaption}
             buttonLabel={
-              nativeStatus.notificationsRuntimeRequired ? 'Allow' : 'Refresh'
+              nativeStatus.notificationsRuntimeRequired
+                ? nativeStatus.notificationPermission
+                  ? 'Allowed'
+                  : 'Allow'
+                : 'Refresh'
             }
             onPress={handleNotificationPermission}
             colors={colors}
@@ -659,262 +421,10 @@ function ControlScreen(): React.JSX.Element {
           <Text style={[styles.cardTitle, { color: colors.text }]}>
             API settings
           </Text>
-          <Text style={[styles.caption, { color: colors.textMuted }]}>
-            Pick a provider preset below, or use Custom for any
-            OpenAI-compatible endpoint or local server. Keys are stored
-            encrypted on this phone.
-          </Text>
-          <Text
-            style={[
-              styles.fieldLabel,
-              styles.sectionLabel,
-              { color: colors.textSecondary },
-            ]}>
-            Provider
-          </Text>
-          <View style={styles.chipWrap}>
-            {FLOATING_PROVIDERS.map(provider => {
-              const selected = providerId === provider.id;
-              return (
-                <Pressable
-                  key={provider.id}
-                  testID={`provider-${provider.id}`}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected }}
-                  accessibilityLabel={`Use ${provider.name} preset`}
-                  onPress={() => handleSelectProvider(provider.id)}
-                  style={[
-                    styles.presetChip,
-                    {
-                      backgroundColor: selected
-                        ? colors.primary
-                        : colors.surfaceLight,
-                      borderColor: selected ? colors.primary : colors.border,
-                    },
-                  ]}>
-                  <Text
-                    style={[
-                      styles.presetChipText,
-                      { color: selected ? colors.onPrimary : colors.text },
-                    ]}>
-                    {provider.name}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-          <Text style={[styles.caption, { color: colors.textMuted }]}>
-            {selectedProvider.keyHint}
-          </Text>
-          <Field
-            testID="settings-base-url"
-            label="Base URL"
-            value={baseUrl}
-            onChangeText={text => {
-              setBaseUrl(text);
-              setConnectionStatus('idle');
-              setProviderId(findProviderByBaseUrl(text));
-            }}
-            placeholder={selectedProvider.baseUrl || 'https://api.example.com/v1'}
-            keyboardType="url"
+          <ProviderPanel
             colors={colors}
-          />
-          <Field
-            testID="settings-api-key"
-            label="API key"
-            value={apiKey}
-            onChangeText={text => {
-              setApiKey(text);
-              setConnectionStatus('idle');
-            }}
-            placeholder="sk-…"
-            secureTextEntry={!showKey}
-            colors={colors}
-          />
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={showKey ? 'Hide API key' : 'Show API key'}
-            onPress={() => setShowKey(previous => !previous)}
-            style={styles.showKeyButton}>
-            <Text style={[styles.linkText, { color: colors.primary }]}>
-              {showKey ? 'Hide key' : 'Show key'}
-            </Text>
-          </Pressable>
-          <Field
-            testID="settings-model"
-            label="Model"
-            value={model}
-            onChangeText={text => {
-              setModel(text);
-              setConnectionStatus('idle');
-            }}
-            placeholder={selectedProvider.models[0] ?? 'gpt-4o-mini'}
-            colors={colors}
-          />
-          {selectedProvider.models.length > 0 ? (
-            <>
-              <Text
-                style={[
-                  styles.fieldLabel,
-                  styles.modelChipsLabel,
-                  { color: colors.textSecondary },
-                ]}>
-                Recommended models
-              </Text>
-              <View style={styles.chipWrap}>
-                {selectedProvider.models.map(item => {
-                  const selected = model.trim() === item;
-                  return (
-                    <Pressable
-                      key={item}
-                      testID={`model-chip-${item}`}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected }}
-                      accessibilityLabel={`Use model ${item}`}
-                      onPress={() => handleSelectModel(item)}
-                      style={[
-                        styles.modelChip,
-                        {
-                          backgroundColor: selected
-                            ? colors.primary
-                            : colors.surfaceLight,
-                          borderColor: selected ? colors.primary : colors.border,
-                        },
-                      ]}>
-                      <Text
-                        style={[
-                          styles.modelChipText,
-                          { color: selected ? colors.onPrimary : colors.text },
-                        ]}>
-                        {item}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </>
-          ) : null}
-
-          <View style={styles.favoriteHeader}>
-            <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
-              Favorite models ({settings.favoriteModels.length}/
-              {MAX_FAVORITE_MODELS})
-            </Text>
-            <ActionButton
-              testID="save-favorite-button"
-              label="Save current model"
-              onPress={handleAddFavorite}
-              colors={colors}
-              variant="secondary"
-            />
-          </View>
-          {settings.favoriteModels.length === 0 ? (
-            <Text style={[styles.caption, { color: colors.textMuted }]}>
-              Save up to 3 models. Tap the model chip in the floating card or
-              long-press the bubble to switch fast.
-            </Text>
-          ) : (
-            settings.favoriteModels.map(favorite => (
-              <View key={favorite} style={styles.favoriteRow}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`Use model ${favorite}`}
-                  onPress={() => handleUseFavorite(favorite)}
-                  style={[
-                    styles.favoriteChip,
-                    {
-                      backgroundColor:
-                        favorite === settings.model
-                          ? colors.primary
-                          : colors.surfaceLight,
-                      borderColor: colors.border,
-                    },
-                  ]}>
-                  <Text
-                    style={[
-                      styles.favoriteChipText,
-                      {
-                        color:
-                          favorite === settings.model
-                            ? colors.onPrimary
-                            : colors.text,
-                      },
-                    ]}>
-                    {favorite}
-                  </Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`Remove favorite ${favorite}`}
-                  onPress={() => handleRemoveFavorite(favorite)}
-                  style={styles.favoriteRemove}>
-                  <Text style={[styles.linkText, { color: colors.error }]}>
-                    Remove
-                  </Text>
-                </Pressable>
-              </View>
-            ))
-          )}
-
-          <Field
-            testID="settings-persona"
-            label="System prompt / persona (optional)"
-            value={systemPrompt}
-            onChangeText={setSystemPrompt}
-            placeholder="Leave empty to use DeviG's default personality."
-            multiline
-            colors={colors}
-          />
-          <Text style={[styles.caption, { color: colors.textMuted }]}>
-            Leave empty to use the default DeviG persona: teasing, playful,
-            helpful and English only.
-          </Text>
-
-          <View style={styles.switchRow}>
-            <View style={styles.permissionText}>
-              <Text style={[styles.rowTitle, { color: colors.text }]}>
-                Stream replies
-              </Text>
-              <Text style={[styles.caption, { color: colors.textMuted }]}>
-                Show words as the model writes them
-              </Text>
-            </View>
-            <Switch
-              testID="settings-streaming-switch"
-              accessibilityLabel="Stream replies"
-              value={streaming}
-              onValueChange={setStreaming}
-              trackColor={{ false: colors.border, true: colors.primary }}
-              thumbColor={streaming ? colors.onPrimary : colors.surfaceLight}
-            />
-          </View>
-
-          {settingsMessage ? (
-            <Text
-              style={[
-                styles.settingsMessage,
-                { color: settingsError ? colors.error : colors.success },
-              ]}>
-              {settingsMessage}
-            </Text>
-          ) : null}
-
-          <ActionButton
-            testID="save-settings-button"
-            fullWidth
-            label="Save settings"
-            onPress={handleSaveSettings}
-            colors={colors}
-          />
-          <View style={styles.buttonGap} />
-          <ActionButton
-            testID="test-connection-button"
-            fullWidth
-            label={testing ? 'Testing…' : 'Test connection'}
-            onPress={handleTestConnection}
-            colors={colors}
-            variant="secondary"
-            disabled={testing}
+            onBannerChange={setBanner}
+            onStatusMessage={setStatusMessage}
           />
         </View>
 
@@ -1255,102 +765,7 @@ const styles = StyleSheet.create({
   buttonGap: {
     height: FLOATING_SPACING.sm,
   },
-  field: {
-    marginTop: FLOATING_SPACING.sm,
-  },
-  fieldLabel: {
-    fontSize: 13,
-    fontWeight: '600',
-    lineHeight: 18,
-    marginBottom: FLOATING_SPACING.xs,
-  },
-  input: {
-    borderWidth: 1,
-    borderRadius: FLOATING_RADIUS.md,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 14,
-    lineHeight: 20,
-    minHeight: 44,
-  },
-  inputMultiline: {
-    minHeight: 84,
-  },
-  showKeyButton: {
-    alignSelf: 'flex-start',
-    paddingVertical: 6,
-  },
   linkText: {
-    fontSize: 13,
-    fontWeight: '700',
-    lineHeight: 18,
-  },
-  sectionLabel: {
-    marginTop: FLOATING_SPACING.md,
-    marginBottom: 0,
-  },
-  chipWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: FLOATING_SPACING.sm,
-    marginTop: FLOATING_SPACING.xs,
-    marginBottom: FLOATING_SPACING.xs,
-  },
-  presetChip: {
-    borderWidth: 1,
-    borderRadius: FLOATING_RADIUS.full,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    minHeight: 36,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  presetChipText: {
-    fontSize: 13,
-    fontWeight: '700',
-    lineHeight: 18,
-  },
-  modelChipsLabel: {
-    marginTop: FLOATING_SPACING.sm,
-    marginBottom: 0,
-  },
-  modelChip: {
-    borderWidth: 1,
-    borderRadius: FLOATING_RADIUS.md,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    minHeight: 36,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  modelChipText: {
-    fontSize: 12,
-    fontWeight: '600',
-    lineHeight: 17,
-  },
-  favoriteHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: FLOATING_SPACING.sm,
-    marginTop: FLOATING_SPACING.md,
-    marginBottom: FLOATING_SPACING.xs,
-  },
-  favoriteRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: FLOATING_SPACING.sm,
-    marginTop: FLOATING_SPACING.xs,
-  },
-  favoriteChip: {
-    flex: 1,
-    borderWidth: 1,
-    borderRadius: FLOATING_RADIUS.md,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-  },
-  favoriteChipText: {
     fontSize: 13,
     fontWeight: '700',
     lineHeight: 18,
@@ -1358,19 +773,6 @@ const styles = StyleSheet.create({
   favoriteRemove: {
     paddingVertical: 8,
     paddingHorizontal: 4,
-  },
-  switchRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: FLOATING_SPACING.sm,
-    marginTop: FLOATING_SPACING.md,
-  },
-  settingsMessage: {
-    fontSize: 13,
-    lineHeight: 18,
-    fontWeight: '600',
-    marginTop: FLOATING_SPACING.sm,
   },
   noteInputRow: {
     flexDirection: 'row',
@@ -1381,6 +783,15 @@ const styles = StyleSheet.create({
   },
   noteInput: {
     flex: 1,
+  },
+  input: {
+    borderWidth: 1,
+    borderRadius: FLOATING_RADIUS.md,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
+    lineHeight: 20,
+    minHeight: 44,
   },
   noteRow: {
     flexDirection: 'row',
