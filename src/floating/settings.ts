@@ -1,3 +1,35 @@
+import {
+  isFloatingProtocol,
+  isLocalBaseUrl,
+  normalizeBaseUrl,
+  sanitizeCustomHeaders,
+  sanitizeInline,
+  sanitizeToken,
+  type FloatingProtocol,
+} from './providerEndpoint';
+import { findProviderByBaseUrl, getProviderPreset } from './providers';
+
+export {
+  buildChatCompletionsUrl,
+  isLocalBaseUrl,
+  normalizeBaseUrl,
+} from './providerEndpoint';
+
+export type FloatingReasoningEffort =
+  | 'default'
+  | 'none'
+  | 'low'
+  | 'medium'
+  | 'high';
+
+export const FLOATING_REASONING_EFFORTS: readonly FloatingReasoningEffort[] = [
+  'default',
+  'none',
+  'low',
+  'medium',
+  'high',
+];
+
 export interface FloatingSettings {
   baseUrl: string;
   apiKey: string;
@@ -5,11 +37,19 @@ export interface FloatingSettings {
   favoriteModels: string[];
   systemPrompt: string;
   streaming: boolean;
+  protocol: FloatingProtocol;
+  reasoningEffort: FloatingReasoningEffort;
+  timeoutMs: number;
+  customHeaders: Record<string, string>;
 }
 
 export const MAX_FAVORITE_MODELS = 3;
 export const MAX_NOTES = 50;
 export const MAX_HISTORY_MESSAGES = 20;
+
+export const DEFAULT_TIMEOUT_MS = 25000;
+export const MIN_TIMEOUT_MS = 5000;
+export const MAX_TIMEOUT_MS = 180000;
 
 export const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
 export const DEFAULT_MODEL = 'gpt-4o-mini';
@@ -21,6 +61,10 @@ export const DEFAULT_SETTINGS: FloatingSettings = {
   favoriteModels: [],
   systemPrompt: '',
   streaming: true,
+  protocol: 'openai-compatible',
+  reasoningEffort: 'default',
+  timeoutMs: DEFAULT_TIMEOUT_MS,
+  customHeaders: {},
 };
 
 export interface FloatingSettingsValidation {
@@ -28,53 +72,8 @@ export interface FloatingSettingsValidation {
   message: string;
 }
 
-export function normalizeBaseUrl(input: string): string {
-  let url = input.trim();
-  if (!url) {
-    return '';
-  }
-  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) {
-    url = `https://${url}`;
-  }
-  return url.replace(/\/+$/, '');
-}
-
-/** Accepts a base URL (".../v1") or a full ".../chat/completions" URL. */
-export function buildChatCompletionsUrl(baseUrl: string): string {
-  const base = normalizeBaseUrl(baseUrl);
-  if (!base) {
-    return '';
-  }
-  if (/\/chat\/completions$/i.test(base)) {
-    return base;
-  }
-  return `${base}/chat/completions`;
-}
-
-export function isLocalBaseUrl(baseUrl: string): boolean {
-  const match = /^https?:\/\/([^/:?#]+)/i.exec(baseUrl.trim());
-  if (!match) {
-    return false;
-  }
-  const host = match[1].toLowerCase();
-  if (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '10.0.2.2' ||
-    host === '[::1]' ||
-    host === '::1'
-  ) {
-    return true;
-  }
-  if (host.startsWith('192.168.') || host.startsWith('10.')) {
-    return true;
-  }
-  const privateMatch = /^172\.(\d+)\./.exec(host);
-  if (privateMatch) {
-    const second = Number(privateMatch[1]);
-    return second >= 16 && second <= 31;
-  }
-  return false;
+export function normalizeModel(value: unknown): string {
+  return sanitizeToken(value);
 }
 
 export function normalizeFavoriteModels(value: unknown): string[] {
@@ -86,7 +85,7 @@ export function normalizeFavoriteModels(value: unknown): string[] {
     if (typeof entry !== 'string') {
       continue;
     }
-    const clean = entry.trim();
+    const clean = sanitizeToken(entry);
     if (clean && !result.includes(clean)) {
       result.push(clean);
     }
@@ -97,21 +96,46 @@ export function normalizeFavoriteModels(value: unknown): string[] {
   return result;
 }
 
+export function normalizeReasoningEffort(
+  value: unknown,
+): FloatingReasoningEffort {
+  return FLOATING_REASONING_EFFORTS.includes(value as FloatingReasoningEffort)
+    ? (value as FloatingReasoningEffort)
+    : 'default';
+}
+
+export function normalizeTimeoutMs(value: unknown): number {
+  const parsed =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && /^\d+$/.test(value.trim())
+        ? Number(value.trim())
+        : NaN;
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return DEFAULT_TIMEOUT_MS;
+  }
+  return Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, Math.round(parsed)));
+}
+
 export function normalizeSettings(
   input: Partial<FloatingSettings> | null | undefined,
 ): FloatingSettings {
   const raw = input ?? {};
-  const model =
-    typeof raw.model === 'string' && raw.model.trim()
-      ? raw.model.trim()
-      : DEFAULT_SETTINGS.model;
+  const baseUrl = normalizeBaseUrl(
+    typeof raw.baseUrl === 'string'
+      ? raw.baseUrl
+      : DEFAULT_SETTINGS.baseUrl,
+  );
+  const rawModel = normalizeModel(raw.model);
+  const model = rawModel || DEFAULT_SETTINGS.model;
+  const protocol: FloatingProtocol = isFloatingProtocol(raw.protocol)
+    ? raw.protocol
+    : baseUrl
+      ? getProviderPreset(findProviderByBaseUrl(baseUrl)).protocol
+      : DEFAULT_SETTINGS.protocol;
   return {
-    baseUrl: normalizeBaseUrl(
-      typeof raw.baseUrl === 'string'
-        ? raw.baseUrl
-        : DEFAULT_SETTINGS.baseUrl,
-    ),
-    apiKey: typeof raw.apiKey === 'string' ? raw.apiKey.trim() : '',
+    baseUrl,
+    apiKey: sanitizeToken(raw.apiKey),
     model,
     favoriteModels: normalizeFavoriteModels(raw.favoriteModels),
     systemPrompt:
@@ -120,6 +144,10 @@ export function normalizeSettings(
       typeof raw.streaming === 'boolean'
         ? raw.streaming
         : DEFAULT_SETTINGS.streaming,
+    protocol,
+    reasoningEffort: normalizeReasoningEffort(raw.reasoningEffort),
+    timeoutMs: normalizeTimeoutMs(raw.timeoutMs),
+    customHeaders: sanitizeCustomHeaders(raw.customHeaders),
   };
 }
 
@@ -130,7 +158,7 @@ export function validateSettings(
   if (!settings.baseUrl) {
     return {
       code: 'missing_settings',
-      message: 'Add a Base URL in the app Settings.',
+      message: 'Add a Base URL in the API settings.',
     };
   }
   const match = /^https?:\/\/([^/?#\s]+)/i.exec(settings.baseUrl);
@@ -148,14 +176,19 @@ export function validateSettings(
   if (!settings.model) {
     return {
       code: 'missing_settings',
-      message: 'Add a model name in the app Settings.',
+      message: 'Add or pick a model in the API settings.',
+    };
+  }
+  const keyOptional =
+    isLocalBaseUrl(settings.baseUrl) || settings.protocol === 'ollama';
+  if (!settings.apiKey && !keyOptional) {
+    return {
+      code: 'missing_settings',
+      message: 'Add your API key in the API settings.',
     };
   }
   if (!settings.apiKey && !isLocalBaseUrl(settings.baseUrl)) {
-    return {
-      code: 'missing_settings',
-      message: 'Add your API key in the app Settings.',
-    };
+    // Remote Ollama servers may still ask for a key; warn clearly on use.
   }
   return null;
 }
@@ -164,7 +197,7 @@ export function maxFavoritesReached(
   settings: FloatingSettings,
   model?: string,
 ): boolean {
-  const target = (model ?? settings.model).trim();
+  const target = sanitizeToken(model ?? settings.model);
   if (!target || settings.favoriteModels.includes(target)) {
     return false;
   }
@@ -176,7 +209,7 @@ export function toggleFavoriteModel(
   modelOverride?: string,
 ): FloatingSettings {
   const settings = normalizeSettings(input);
-  const target = (modelOverride ?? settings.model).trim();
+  const target = sanitizeToken(modelOverride ?? settings.model);
   if (!target) {
     return settings;
   }
@@ -201,13 +234,13 @@ export function cycleFavoriteModel(
   if (clean.length === 0) {
     return currentModel;
   }
-  const index = clean.indexOf(currentModel.trim());
+  const index = clean.indexOf(sanitizeToken(currentModel));
   const nextIndex = index < 0 ? 0 : (index + 1) % clean.length;
   return clean[nextIndex];
 }
 
 export function maskApiKey(key: string): string {
-  const clean = key.trim();
+  const clean = sanitizeToken(key);
   if (!clean) {
     return '(none)';
   }
@@ -216,3 +249,5 @@ export function maskApiKey(key: string): string {
   }
   return `${clean.slice(0, 3)}…${clean.slice(-4)}`;
 }
+
+export { sanitizeInline };

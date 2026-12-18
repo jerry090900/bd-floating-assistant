@@ -110,6 +110,29 @@ function firstChoice(payload: unknown): Record<string, unknown> | null {
 
 /** Text delta from a streaming chunk, or message text from a full reply. */
 export function extractDeltaContent(payload: unknown): string {
+  const record = asRecord(payload);
+  if (!record) {
+    return '';
+  }
+  // Anthropic streaming: {"type":"content_block_delta","delta":{"type":"text_delta","text":"..."}}
+  if (record.type === 'content_block_delta') {
+    const anthropicDelta = asRecord(record.delta);
+    if (anthropicDelta && typeof anthropicDelta.text === 'string') {
+      return anthropicDelta.text;
+    }
+    return '';
+  }
+  // Anthropic full reply: {"content":[{"type":"text","text":"..."}]}
+  if (Array.isArray(record.content)) {
+    const parts: string[] = [];
+    for (const block of record.content) {
+      const blockRecord = asRecord(block);
+      if (blockRecord && typeof blockRecord.text === 'string') {
+        parts.push(blockRecord.text);
+      }
+    }
+    return parts.join('');
+  }
   const choice = firstChoice(payload);
   if (!choice) {
     return '';
