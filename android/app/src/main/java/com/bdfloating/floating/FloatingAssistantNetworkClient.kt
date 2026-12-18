@@ -30,8 +30,14 @@ internal class FloatingAssistantNetworkClient(
   private val abortedIds: MutableSet<String> =
     Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 
-  fun stream(requestId: String, url: String, apiKey: String, bodyJson: String) {
-    executor.execute { runStream(requestId, url, apiKey, bodyJson) }
+  fun stream(
+    requestId: String,
+    url: String,
+    apiKey: String,
+    bodyJson: String,
+    headersJson: String = "{}",
+  ) {
+    executor.execute { runStream(requestId, url, apiKey, bodyJson, headersJson) }
   }
 
   fun abort(requestId: String) {
@@ -52,6 +58,7 @@ internal class FloatingAssistantNetworkClient(
     url: String,
     apiKey: String,
     bodyJson: String,
+    headersJson: String,
   ) {
     var connection: HttpURLConnection? = null
     var finished = false
@@ -77,7 +84,30 @@ internal class FloatingAssistantNetworkClient(
       conn.instanceFollowRedirects = true
       conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
       conn.setRequestProperty("Accept", "text/event-stream, application/json")
-      if (apiKey.isNotBlank()) {
+      var hasAuthorization = false
+      if (headersJson.isNotBlank()) {
+        try {
+          val headers = JSONObject(headersJson)
+          val keys = headers.keys()
+          while (keys.hasNext()) {
+            val name = keys.next()
+            val value = headers.optString(name)
+            if (name.isNotBlank() && value.isNotBlank()) {
+              val lower = name.lowercase()
+              if (lower == "content-type" || lower == "accept" || lower == "content-length") {
+                continue
+              }
+              if (lower == "authorization" || lower == "x-api-key") {
+                hasAuthorization = true
+              }
+              conn.setRequestProperty(name, value)
+            }
+          }
+        } catch (_: Throwable) {
+          // Ignore malformed extra headers; the API key fallback still applies.
+        }
+      }
+      if (!hasAuthorization && apiKey.isNotBlank()) {
         conn.setRequestProperty("Authorization", "Bearer $apiKey")
       }
       val payload = bodyJson.toByteArray(Charsets.UTF_8)
@@ -259,6 +289,33 @@ internal class FloatingAssistantNetworkClient(
   }
 
   private fun extractContent(json: JSONObject): String {
+    // Anthropic streaming delta: {"type":"content_block_delta","delta":{"text":"..."}}
+    val type = json.optString("type")
+    if (type == "content_block_delta") {
+      val delta = json.optJSONObject("delta")
+      if (delta != null) {
+        val text = delta.optString("text")
+        if (text.isNotEmpty() && text != "null") {
+          return text
+        }
+      }
+      return ""
+    }
+    // Anthropic full reply: {"content":[{"type":"text","text":"..."}]}
+    val contentArray = json.optJSONArray("content")
+    if (contentArray != null) {
+      val builder = StringBuilder()
+      for (index in 0 until contentArray.length()) {
+        val block = contentArray.optJSONObject(index) ?: continue
+        val text = block.optString("text")
+        if (text.isNotEmpty() && text != "null") {
+          builder.append(text)
+        }
+      }
+      if (builder.isNotEmpty()) {
+        return builder.toString()
+      }
+    }
     val choices = json.optJSONArray("choices") ?: return ""
     val choice = choices.optJSONObject(0) ?: return ""
     val delta = choice.optJSONObject("delta")
