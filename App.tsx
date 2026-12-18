@@ -16,9 +16,16 @@ import {
   floatingBridge,
   isFloatingNativeAvailable,
 } from './src/floating/bridge';
-import { friendlyErrorMessage } from './src/floating/errors';
+import { FloatingApiError, friendlyErrorMessage } from './src/floating/errors';
 import { useFloatingStore } from './src/floating/floatingStore';
 import { connectFloatingHost } from './src/floating/hostController';
+import {
+  FLOATING_PROVIDERS,
+  findProviderByBaseUrl,
+  getProviderPreset,
+  providerNameForBaseUrl,
+  type FloatingProviderId,
+} from './src/floating/providers';
 import {
   maskApiKey,
   MAX_FAVORITE_MODELS,
@@ -211,6 +218,12 @@ function ControlScreen(): React.JSX.Element {
   const [settingsError, setSettingsError] = useState(false);
   const [testing, setTesting] = useState(false);
   const [noteInput, setNoteInput] = useState('');
+  const [providerId, setProviderId] = useState<FloatingProviderId>(() =>
+    findProviderByBaseUrl(settings.baseUrl),
+  );
+  const [connectionStatus, setConnectionStatus] = useState<
+    'idle' | 'testing' | 'connected' | 'invalid'
+  >('idle');
 
   useEffect(() => {
     setBaseUrl(settings.baseUrl);
@@ -218,6 +231,7 @@ function ControlScreen(): React.JSX.Element {
     setModel(settings.model);
     setSystemPrompt(settings.systemPrompt);
     setStreaming(settings.streaming);
+    setProviderId(findProviderByBaseUrl(settings.baseUrl));
   }, [settings]);
 
   const refreshStatus = useCallback(async () => {
@@ -382,6 +396,7 @@ function ControlScreen(): React.JSX.Element {
     const next = buildFormSettings();
     const validation = validateSettings(next);
     if (validation) {
+      setConnectionStatus('idle');
       setSettingsError(true);
       setSettingsMessage(validation.message);
       return;
@@ -399,18 +414,43 @@ function ControlScreen(): React.JSX.Element {
   const handleTestConnection = useCallback(async () => {
     const next = buildFormSettings();
     setTesting(true);
+    setConnectionStatus('testing');
     setSettingsMessage('Testing connection…');
     setSettingsError(false);
     try {
       const reply = await testConnection(next);
-      setSettingsMessage(`Connection OK. Model replied: "${reply}"`);
+      setConnectionStatus('connected');
+      setSettingsMessage(`Connected. Model replied: "${reply}"`);
     } catch (error) {
+      const isAuth =
+        error instanceof FloatingApiError && error.code === 'auth';
+      setConnectionStatus(isAuth ? 'invalid' : 'idle');
       setSettingsError(true);
       setSettingsMessage(friendlyErrorMessage(error));
     } finally {
       setTesting(false);
     }
   }, [buildFormSettings]);
+
+  const handleSelectProvider = useCallback((nextId: FloatingProviderId) => {
+    setProviderId(nextId);
+    setConnectionStatus('idle');
+    setSettingsMessage('');
+    if (nextId === 'custom') {
+      return;
+    }
+    const preset = getProviderPreset(nextId);
+    setBaseUrl(preset.baseUrl);
+    setModel(current =>
+      preset.models.includes(current) ? current : preset.models[0] ?? current,
+    );
+  }, []);
+
+  const handleSelectModel = useCallback((nextModel: string) => {
+    setModel(nextModel);
+    setConnectionStatus('idle');
+    setSettingsMessage('');
+  }, []);
 
   const handleAddFavorite = useCallback(async () => {
     const currentModel = model.trim();
@@ -490,9 +530,45 @@ function ControlScreen(): React.JSX.Element {
   const notificationCaption = nativeStatus.notificationsRuntimeRequired
     ? 'Ongoing notification with Stop reply, New chat, Close'
     : 'Ongoing notification with quick actions';
-  const apiConfigured =
-    Boolean(settings.baseUrl && settings.model) &&
-    (Boolean(settings.apiKey) || settings.baseUrl.includes('localhost'));
+  const selectedProvider = getProviderPreset(providerId);
+  const formValidation = validateSettings(
+    normalizeSettings({ baseUrl, apiKey, model }),
+  );
+  const formReady = formValidation === null;
+  const bannerTitle =
+    connectionStatus === 'testing'
+      ? 'Testing…'
+      : connectionStatus === 'connected'
+        ? 'Connected'
+        : connectionStatus === 'invalid'
+          ? 'Invalid key'
+          : formReady
+            ? 'API ready'
+            : 'API key needed';
+  const bannerColor =
+    connectionStatus === 'testing'
+      ? colors.info
+      : connectionStatus === 'connected'
+        ? colors.success
+        : connectionStatus === 'invalid'
+          ? colors.error
+          : formReady
+            ? colors.success
+            : colors.warning;
+  const providerLabel = providerNameForBaseUrl(baseUrl);
+  const bannerBody =
+    connectionStatus === 'testing'
+      ? `Sending a tiny test message to ${providerLabel}…`
+      : connectionStatus === 'connected'
+        ? `Connected to ${providerLabel}. Active model: ${settings.model}`
+        : connectionStatus === 'invalid'
+          ? `The provider rejected the API key. Check the key for ${providerLabel}.`
+          : formReady
+            ? `Model: ${settings.model} · ${settings.baseUrl} · Key: ${maskApiKey(
+                settings.apiKey,
+              )}`
+            : formValidation?.message ||
+              'Pick a provider preset below, add your API key, then save.';
 
   return (
     <View style={[styles.screen, { backgroundColor: colors.background }]}>
@@ -514,8 +590,8 @@ function ControlScreen(): React.JSX.Element {
           BD Floating Assistant
         </Text>
         <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
-          Floating AI assistant with streaming replies, voice input and system
-          text-to-speech.
+          DeviG, your floating AI assistant with streaming replies, voice input
+          and system text-to-speech.
         </Text>
 
         <View
@@ -523,22 +599,14 @@ function ControlScreen(): React.JSX.Element {
             styles.note,
             {
               backgroundColor: colors.surface,
-              borderColor: apiConfigured ? colors.success : colors.warning,
+              borderColor: bannerColor,
             },
           ]}>
-          <Text
-            style={[
-              styles.noteTitle,
-              { color: apiConfigured ? colors.success : colors.warning },
-            ]}>
-            {apiConfigured ? 'API ready' : 'API key needed'}
+          <Text style={[styles.noteTitle, { color: bannerColor }]}>
+            {bannerTitle}
           </Text>
           <Text style={[styles.noteBody, { color: colors.textSecondary }]}>
-            {apiConfigured
-              ? `Model: ${settings.model} · ${settings.baseUrl} · Key: ${maskApiKey(
-                  settings.apiKey,
-                )}`
-              : 'Open settings below, add your Base URL, API key and model name, then save.'}
+            {bannerBody}
           </Text>
         </View>
 
@@ -592,16 +660,62 @@ function ControlScreen(): React.JSX.Element {
             API settings
           </Text>
           <Text style={[styles.caption, { color: colors.textMuted }]}>
-            Works with any OpenAI-compatible endpoint: OpenAI, Groq, OpenRouter,
-            DeepSeek, Together, Fireworks or a local server. Keys are stored
+            Pick a provider preset below, or use Custom for any
+            OpenAI-compatible endpoint or local server. Keys are stored
             encrypted on this phone.
+          </Text>
+          <Text
+            style={[
+              styles.fieldLabel,
+              styles.sectionLabel,
+              { color: colors.textSecondary },
+            ]}>
+            Provider
+          </Text>
+          <View style={styles.chipWrap}>
+            {FLOATING_PROVIDERS.map(provider => {
+              const selected = providerId === provider.id;
+              return (
+                <Pressable
+                  key={provider.id}
+                  testID={`provider-${provider.id}`}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  accessibilityLabel={`Use ${provider.name} preset`}
+                  onPress={() => handleSelectProvider(provider.id)}
+                  style={[
+                    styles.presetChip,
+                    {
+                      backgroundColor: selected
+                        ? colors.primary
+                        : colors.surfaceLight,
+                      borderColor: selected ? colors.primary : colors.border,
+                    },
+                  ]}>
+                  <Text
+                    style={[
+                      styles.presetChipText,
+                      { color: selected ? colors.onPrimary : colors.text },
+                    ]}>
+                    {provider.name}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          <Text style={[styles.caption, { color: colors.textMuted }]}>
+            {selectedProvider.keyHint}
           </Text>
           <Field
             testID="settings-base-url"
             label="Base URL"
             value={baseUrl}
-            onChangeText={setBaseUrl}
-            placeholder="https://api.openai.com/v1"
+            onChangeText={text => {
+              setBaseUrl(text);
+              setConnectionStatus('idle');
+              setProviderId(findProviderByBaseUrl(text));
+            }}
+            placeholder={selectedProvider.baseUrl || 'https://api.example.com/v1'}
             keyboardType="url"
             colors={colors}
           />
@@ -609,7 +723,10 @@ function ControlScreen(): React.JSX.Element {
             testID="settings-api-key"
             label="API key"
             value={apiKey}
-            onChangeText={setApiKey}
+            onChangeText={text => {
+              setApiKey(text);
+              setConnectionStatus('idle');
+            }}
             placeholder="sk-…"
             secureTextEntry={!showKey}
             colors={colors}
@@ -627,10 +744,56 @@ function ControlScreen(): React.JSX.Element {
             testID="settings-model"
             label="Model"
             value={model}
-            onChangeText={setModel}
-            placeholder="gpt-4o-mini"
+            onChangeText={text => {
+              setModel(text);
+              setConnectionStatus('idle');
+            }}
+            placeholder={selectedProvider.models[0] ?? 'gpt-4o-mini'}
             colors={colors}
           />
+          {selectedProvider.models.length > 0 ? (
+            <>
+              <Text
+                style={[
+                  styles.fieldLabel,
+                  styles.modelChipsLabel,
+                  { color: colors.textSecondary },
+                ]}>
+                Recommended models
+              </Text>
+              <View style={styles.chipWrap}>
+                {selectedProvider.models.map(item => {
+                  const selected = model.trim() === item;
+                  return (
+                    <Pressable
+                      key={item}
+                      testID={`model-chip-${item}`}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                      accessibilityLabel={`Use model ${item}`}
+                      onPress={() => handleSelectModel(item)}
+                      style={[
+                        styles.modelChip,
+                        {
+                          backgroundColor: selected
+                            ? colors.primary
+                            : colors.surfaceLight,
+                          borderColor: selected ? colors.primary : colors.border,
+                        },
+                      ]}>
+                      <Text
+                        style={[
+                          styles.modelChipText,
+                          { color: selected ? colors.onPrimary : colors.text },
+                        ]}>
+                        {item}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </>
+          ) : null}
 
           <View style={styles.favoriteHeader}>
             <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
@@ -698,10 +861,14 @@ function ControlScreen(): React.JSX.Element {
             label="System prompt / persona (optional)"
             value={systemPrompt}
             onChangeText={setSystemPrompt}
-            placeholder="Be short, friendly and practical. Answer in simple English."
+            placeholder="Leave empty to use DeviG's default personality."
             multiline
             colors={colors}
           />
+          <Text style={[styles.caption, { color: colors.textMuted }]}>
+            Leave empty to use the default DeviG persona: teasing, playful,
+            helpful and English only.
+          </Text>
 
           <View style={styles.switchRow}>
             <View style={styles.permissionText}>
@@ -1117,6 +1284,49 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     lineHeight: 18,
+  },
+  sectionLabel: {
+    marginTop: FLOATING_SPACING.md,
+    marginBottom: 0,
+  },
+  chipWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: FLOATING_SPACING.sm,
+    marginTop: FLOATING_SPACING.xs,
+    marginBottom: FLOATING_SPACING.xs,
+  },
+  presetChip: {
+    borderWidth: 1,
+    borderRadius: FLOATING_RADIUS.full,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    minHeight: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  presetChipText: {
+    fontSize: 13,
+    fontWeight: '700',
+    lineHeight: 18,
+  },
+  modelChipsLabel: {
+    marginTop: FLOATING_SPACING.sm,
+    marginBottom: 0,
+  },
+  modelChip: {
+    borderWidth: 1,
+    borderRadius: FLOATING_RADIUS.md,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    minHeight: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modelChipText: {
+    fontSize: 12,
+    fontWeight: '600',
+    lineHeight: 17,
   },
   favoriteHeader: {
     flexDirection: 'row',
