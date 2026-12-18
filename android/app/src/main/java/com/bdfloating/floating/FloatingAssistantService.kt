@@ -110,7 +110,8 @@ class FloatingAssistantService :
   private var lastReplyText = ""
   private var activeRequestId = ""
   private var isGenerating = false
-  private var modelLabel = "BD Assistant"
+  private var modelLabel = "Model"
+  private var characterState = FloatingAssistantDeviG.STATE_IDLE
 
   // System TTS and voice input (created lazily on first use).
   private var tts: FloatingAssistantTts? = null
@@ -281,7 +282,7 @@ class FloatingAssistantService :
     }
     val builder = NotificationCompat.Builder(this, CHANNEL_ID)
       .setSmallIcon(R.drawable.ic_floating_notification)
-      .setContentTitle("BD Floating Assistant")
+      .setContentTitle("DeviG")
       .setContentText(statusText)
       .setPriority(NotificationCompat.PRIORITY_LOW)
       .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -771,12 +772,12 @@ class FloatingAssistantService :
   private fun buildTranscriptText(): String {
     val parts = ArrayList<String>()
     exchanges.forEach { exchange ->
-      parts.add("You: ${exchange.prompt}\n\nBD: ${exchange.reply}")
+      parts.add("You: ${exchange.prompt}\n\nDeviG: ${exchange.reply}")
     }
     val pending = pendingPrompt
     if (pending != null) {
       val reply = if (liveReply.isEmpty()) "Thinking…" else liveReply
-      parts.add("You: $pending\n\nBD: $reply")
+      parts.add("You: $pending\n\nDeviG: $reply")
     }
     return if (parts.isEmpty()) OverlayAssistantCardView.EMPTY_TEXT else parts.joinToString("\n\n")
   }
@@ -792,6 +793,7 @@ class FloatingAssistantService :
     view.setModelLabel(modelLabel)
     view.setGenerating(isGenerating)
     view.setListening(voiceListening)
+    view.setCharacterState(characterState)
     view.setStatus("", false)
     view.setReplyText(buildTranscriptText())
     view.updatePlayback(0.0, 0.0, false)
@@ -1241,6 +1243,21 @@ class FloatingAssistantService :
     cardView?.setReplyText(buildTranscriptText())
     cardView?.updatePlayback(0.0, 0.0, false)
     setBubbleStateInternal("idle")
+    celebrateReply()
+  }
+
+  /** Show DeviG's happy/teasing face for a moment after a reply, then idle. */
+  private fun celebrateReply() {
+    setCharacterStateInternal(FloatingAssistantDeviG.STATE_HAPPY)
+    mainHandler.postDelayed({
+      if (
+        !isGenerating &&
+        bubbleView?.statusState == "idle" &&
+        characterState == FloatingAssistantDeviG.STATE_HAPPY
+      ) {
+        setCharacterStateInternal(FloatingAssistantDeviG.STATE_IDLE)
+      }
+    }, 2600)
   }
 
   fun showAskError(requestId: String, message: String) {
@@ -1280,9 +1297,17 @@ class FloatingAssistantService :
     val clean = if (state == "thinking" || state == "speaking") state else "idle"
     val changed = bubbleView?.statusState != clean
     bubbleView?.statusState = clean
+    setCharacterStateInternal(clean)
     if (changed || state == "idle") {
       updateNotification()
     }
+  }
+
+  /** Update DeviG's face in the card without touching the bubble ring. */
+  private fun setCharacterStateInternal(state: String) {
+    val clean = FloatingAssistantDeviG.normalizeState(state)
+    characterState = clean
+    cardView?.setCharacterState(clean)
   }
 
   fun setModelLabel(label: String) {
