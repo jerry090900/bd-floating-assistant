@@ -297,5 +297,142 @@ describe('error classification and test connection', () => {
     await expect(testConnection(makeSettings(), fetchImpl)).rejects.toMatchObject(
       { code: 'auth' },
     );
+    await expect(testConnection(makeSettings(), fetchImpl)).rejects.toThrow(
+      'Invalid API key (401)',
+    );
+  });
+
+  test('error messages include status, sanitized URL and server message', () => {
+    const auth = classifyHttpStatus(
+      401,
+      '{"error":{"message":"bad key"}}',
+      'https://api.example.com/v1/models',
+    );
+    expect(auth.message).toContain('401');
+    expect(auth.message).toContain('https://api.example.com/v1/models');
+    expect(auth.message).toContain('bad key');
+    expect(classifyHttpStatus(403).message).toContain('Forbidden (403)');
+    expect(classifyHttpStatus(404).message).toContain('Wrong Base URL');
+    expect(classifyHttpStatus(429).message).toContain('Rate limited (429)');
+    expect(
+      friendlyErrorMessage(
+        new Error('Cleartext HTTP traffic to 192.168.1.4 not permitted'),
+      ),
+    ).toContain('cleartext HTTP blocked');
+  });
+});
+
+describe('protocol support', () => {
+  test('Anthropic sends x-api-key + anthropic-version and converts messages', async () => {
+    let seenHeaders: Record<string, string> = {};
+    let seenBody: Record<string, unknown> = {};
+    const fetchImpl = (async (_url: string, init?: RequestInit) => {
+      seenHeaders = (init?.headers ?? {}) as Record<string, string>;
+      seenBody = JSON.parse(String(init?.body ?? '{}'));
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({ content: [{ type: 'text', text: 'OK' }] }),
+      } as unknown as Response;
+    }) as unknown as typeof fetch;
+    const settings = makeSettings({
+      baseUrl: 'https://api.anthropic.com/v1',
+      apiKey: 'sk-ant-test',
+      model: 'claude-sonnet-4',
+      protocol: 'anthropic',
+    });
+    await expect(testConnection(settings, fetchImpl)).resolves.toBe('OK');
+    expect(seenHeaders['x-api-key']).toBe('sk-ant-test');
+    expect(seenHeaders['anthropic-version']).toBe('2023-06-01');
+    expect(seenHeaders.Authorization).toBeUndefined();
+    expect(seenBody.model).toBe('claude-sonnet-4');
+    expect(seenBody.max_tokens).toBe(1);
+    expect(seenBody.stream).toBe(false);
+    expect(seenBody.messages).toEqual([
+      { role: 'user', content: 'Reply with the single word OK.' },
+    ]);
+  });
+
+  test('Anthropic chat request converts system prompt and merges roles', async () => {
+    const seen: { request: ChatStreamRequest | null } = { request: null };
+    const transport = fakeTransport((request, handlers) => {
+      seen.request = request;
+      handlers.onDone('hello');
+    });
+    const handle = sendChat({
+      settings: makeSettings({
+        baseUrl: 'https://api.anthropic.com/v1',
+        apiKey: 'sk-ant-test',
+        model: 'claude-sonnet-4',
+        protocol: 'anthropic',
+      }),
+      history: [
+        { role: 'user', content: 'first' },
+        { role: 'user', content: 'second' },
+      ],
+      prompt: 'next',
+      systemPrompt: 'You are DeviG.',
+      transport,
+    });
+    await expect(handle.promise).resolves.toBe('hello');
+    const request = seen.request as unknown as ChatStreamRequest;
+    expect(request.url).toBe('https://api.anthropic.com/v1/messages');
+    expect(request.headers?.['x-api-key']).toBe('sk-ant-test');
+    expect(request.headers?.['anthropic-version']).toBe('2023-06-01');
+    const body = request.body as {
+      system?: string;
+      messages?: Array<{ role: string; content: string }>;
+    };
+    expect(body.system).toBe('You are DeviG.');
+    expect(body.messages).toEqual([
+      { role: 'user', content: 'first\n\nsecond\n\nnext' },
+    ]);
+  });
+
+  test('Ollama and LM Studio work without an API key', async () => {
+    const seen: { request: ChatStreamRequest | null } = { request: null };
+    const transport = fakeTransport((request, handlers) => {
+      seen.request = request;
+      handlers.onDone('local ok');
+    });
+    const handle = sendChat({
+      settings: makeSettings({
+        baseUrl: 'http://localhost:11434',
+        apiKey: '',
+        model: 'llama3.2:latest',
+        protocol: 'ollama',
+      }),
+      history: [],
+      prompt: 'Hi',
+      systemPrompt: '',
+      transport,
+    });
+    await expect(handle.promise).resolves.toBe('local ok');
+    const request = seen.request as unknown as ChatStreamRequest;
+    expect(request.url).toBe(
+      'http://localhost:11434/v1/chat/completions',
+    );
+    expect(request.body.model).toBe('llama3.2:latest');
+    expect(request.headers?.Authorization).toBeUndefined();
+  });
+
+  test('request body never sends unsupported params and omits default reasoning', () => {
+    const body = buildRequestBody(
+      makeSettings(),
+      [{ role: 'user', content: 'hi' }],
+      false,
+    );
+    expect(Object.keys(body).sort()).toEqual(['messages', 'model', 'stream']);
+    expect(body).not.toHaveProperty('logprobs');
+    expect(body).not.toHaveProperty('logit_bias');
+    expect(body).not.toHaveProperty('top_logprobs');
+    expect(body).not.toHaveProperty('reasoning_effort');
+    const withReasoning = buildRequestBody(
+      makeSettings({ reasoningEffort: 'high' }),
+      [{ role: 'user', content: 'hi' }],
+      false,
+    );
+    expect(withReasoning.reasoning_effort).toBe('high');
   });
 });

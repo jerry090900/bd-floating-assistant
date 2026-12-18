@@ -12,10 +12,22 @@ BD-ai can keep its own chat/TTS stack by replacing only `createBdAiAdapter()`.
 Copy these folders from this repo into `jerry090900/BD-ai`:
 
 1. `src/floating/` → `src/floating/`
-   Files: `types.ts`, `tokens.ts`, `settings.ts`, `providers.ts`, `errors.ts`,
-   `sse.ts`, `transport.ts`, `apiClient.ts`, `nativeAdapter.ts`,
+   Files: `types.ts`, `tokens.ts`, `providerEndpoint.ts`, `providers.ts`,
+   `settings.ts`, `providerStore.ts`, `modelDiscovery.ts`, `ProviderPanel.tsx`,
+   `ProviderUi.tsx`, `ProviderPanelStyles.ts`, `ModelPickerModal.tsx`,
+   `errors.ts`, `sse.ts`, `transport.ts`, `apiClient.ts`, `nativeAdapter.ts`,
    `hostController.ts`, `floatingStore.ts`, `storage.ts`, `bridge.ts`,
    `mockAdapter.ts`, `playbackClock.ts`, `index.ts`.
+
+   New since the first merge: `providerEndpoint.ts` (URL/key sanitizing,
+   protocol URLs, model-list parsing, header building, secret redaction),
+   `providerStore.ts` (saved profiles, backup provider, model cache, JSON
+   import/export), `modelDiscovery.ts` (model fetching with fallback URLs,
+   debounced race-safe auto loader, two-step connection test) and the
+   `ProviderPanel*` / `ModelPickerModal` files (standalone settings UI with
+   searchable model picker, error diagnostics and JSON import/export; BD-ai can
+   keep using its own provider UI and ignore these files). These are pure
+   TypeScript except the ProviderPanel UI files.
 
 2. `android/app/src/main/java/com/bdfloating/floating/` →
    `android/app/src/main/java/com/jerry090900/bd/floating/`
@@ -30,7 +42,8 @@ Copy these folders from this repo into `jerry090900/BD-ai`:
    ```
 
    Kotlin files: `FloatingAssistantService.kt`, `OverlayAssistantCardView.kt`,
-   `OverlayBubbleView.kt`, `OverlayQuickMenuView.kt`,
+   `OverlayBubbleView.kt`, `OverlayQuickMenuView.kt` (now has **Switch
+   provider**),
    `OverlayDismissTargetView.kt`, `FloatingAssistantModule.kt`,
    `FloatingAssistantNetworkClient.kt`, `FloatingAssistantSecureStore.kt`,
    `FloatingAssistantTts.kt`, `FloatingAssistantVoiceInput.kt`,
@@ -50,6 +63,13 @@ Copy these folders from this repo into `jerry090900/BD-ai`:
    `devig_avatar.png`, `devig_idle.png`, `devig_thinking.png`,
    `devig_speaking.png`, `devig_happy.png`. Keep the file names; the Kotlin
    code looks them up by name through `FloatingAssistantDeviG.kt`.
+
+Also copy `android/app/src/main/res/xml/network_security_config.xml` →
+`android/app/src/main/res/xml/network_security_config.xml` in BD-ai. It keeps
+HTTPS enforced and allows cleartext HTTP only for `localhost`, `127.0.0.1` and
+`10.0.2.2`. If BD-ai already has a network security config, merge the
+`<domain-config cleartextTrafficPermitted="true">` block into it instead of
+overwriting.
 
 No new npm or Gradle dependencies are needed: networking uses
 `HttpURLConnection`, storage uses the Android Keystore, and TTS/STT use Android
@@ -84,7 +104,17 @@ recognition):
 </queries>
 ```
 
-Inside `<application>`, add this service block:
+Inside `<application>`, use the network security config and keep cleartext off
+globally:
+
+```xml
+<application
+  android:networkSecurityConfig="@xml/network_security_config"
+  android:usesCleartextTraffic="false"
+  ... >
+```
+
+Then add this service block inside `<application>`:
 
 ```xml
 <!-- Floating assistant overlay (user-started from the visible Activity). -->
@@ -266,11 +296,15 @@ JS → native bridge calls (all in `FloatingAssistantModule`):
 - Card: `sendReply`, `sendStreamChunk`, `sendAskFailed`, `sendPlayback`,
   `sendPlaybackStopped`, `setBubbleState`, `setModelLabel`, `showStatus`,
   `clearConversation`, `submitPrompt`
-- Chat streaming: `streamChat(requestId, url, apiKey, bodyJson)`,
-  `abortStream(requestId)`
+- Chat streaming: `streamChat(requestId, url, apiKey, bodyJson, headersJson)`,
+  `abortStream(requestId)`. `headersJson` carries protocol headers such as
+  Anthropic `x-api-key` + `anthropic-version` and custom headers. The Kotlin
+  client also parses Anthropic streaming (`content_block_delta`) and full
+  `content` array replies, and handles Ollama's OpenAI-compatible endpoint.
 - Speech: `speakText(requestId, text)`, `stopSpeaking`
 - Storage / clipboard / permission: `readSecureValue`, `writeSecureValue`,
-  `readClipboard`, `requestNotificationPermission`, `requestAudioPermission`
+  `readClipboard`, `writeClipboard`, `requestNotificationPermission`,
+  `requestAudioPermission`
 
 If BD-ai does not copy the standalone settings screen, persist settings, notes
 and history with BD-ai's own storage instead of `src/floating/storage.ts`; the
@@ -283,15 +317,34 @@ store actions (`setSettings`, `addNote`, `beginAsk`, `completeAsk`, `failAsk`,
   persona (teasing, playful, helpful, English only). It is used when the
   user's persona field is empty. Change that constant if BD-ai wants a
   different default.
-- `src/floating/providers.ts` holds the OpenAI / OpenRouter / Groq / DeepSeek /
-  Custom presets. It is standalone settings UI data; BD-ai can keep it for its
-  own provider picker or ignore it and keep BD-ai's provider store.
+- `src/floating/providers.ts` holds the 11 presets (OpenAI, OpenRouter,
+  Google Gemini, Anthropic, Groq, DeepSeek, Mistral, Cerebras, Ollama, LM
+  Studio, Custom) with their protocol. `providerEndpoint.ts` normalizes pasted
+  URLs/keys (`/v1/v1` never happens), builds protocol URLs and headers, parses
+  all model-list JSON shapes and redacts secrets from diagnostics.
+- `src/floating/providerStore.ts` stores multiple saved profiles (one encrypted
+  key per profile id), an optional backup provider, cached models per profile
+  and strict JSON import/export (keys stripped by default).
+  `modelDiscovery.ts` provides `fetchAvailableModels()` (candidate URLs,
+  OpenRouter `/models/user` first, fallback to `/models`), the debounced
+  race-safe auto loader and `testProviderConnection()` (models check + key/chat
+  ping).
+- `hostController.ts` keeps `// BD-AI MERGE HOOK` comments in
+  `createBdAiAdapter()`. Its default adapter wires `getFallbackSettings` from
+  `providerStore.ts` and cycles favorites + saved profiles on the
+  `cycleModel` event. When you replace `createBdAiAdapter()` with BD-ai's own
+  adapter, BD-ai's `providerStore.ts` / `capabilityRouter.ts` can take over
+  those two hooks; the native overlay still emits `cycleModel`.
 - Overlay visuals: `OverlayBubbleView` draws the circular `devig_avatar.png`
   (falls back to a `BD` circle if the drawable is missing) and the card header
   shows the DeviG portrait with Idle / Thinking / Speaking / Happy states.
   The service drives those states through `setBubbleStateInternal()` and
   `celebrateReply()` (happy for ~2.6 s after a reply). No extra wiring is
   needed in BD-ai.
+- `OverlayQuickMenuView` has a **Switch provider** row that emits the same
+  `cycleModel` event as the card model chip. The service's existing
+  `onCycleModel()` handles both, so no BD-ai change is needed beyond copying
+  `OverlayQuickMenuView.kt` and `FloatingAssistantService.kt`.
 
 ## 6. Theme
 
