@@ -2,6 +2,7 @@ package com.bdfloating.floating
 
 import android.Manifest
 import android.app.NotificationManager
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -344,6 +345,7 @@ class FloatingAssistantModule(
     url: String?,
     apiKey: String?,
     bodyJson: String?,
+    headersJson: String?,
   ) {
     val id = requestId ?: return
     val cleanUrl = url?.trim().orEmpty()
@@ -364,6 +366,7 @@ class FloatingAssistantModule(
       cleanUrl,
       apiKey?.trim().orEmpty(),
       bodyJson ?: "{}",
+      headersJson ?: "{}",
     )
   }
 
@@ -403,6 +406,25 @@ class FloatingAssistantModule(
           t.message ?: "Could not read secure value.",
           t,
         )
+      }
+    }
+  }
+
+  @ReactMethod
+  fun writeClipboard(text: String?, promise: Promise) {
+    val value = text ?: ""
+    mainHandler.post {
+      try {
+        val manager =
+          reactContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        if (manager == null) {
+          promise.resolve(false)
+          return@post
+        }
+        manager.setPrimaryClip(ClipData.newPlainText("BD Assistant", value))
+        promise.resolve(true)
+      } catch (_: Throwable) {
+        promise.resolve(false)
       }
     }
   }
