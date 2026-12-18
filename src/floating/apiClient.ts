@@ -2,18 +2,22 @@ import {
   classifyHttpStatus,
   FloatingApiError,
   friendlyErrorMessage,
+  mapTransportError,
 } from './errors';
 import {
+  buildAuthHeaders,
   buildChatCompletionsUrl,
+  normalizeBaseUrl,
+  normalizeModelId,
+  sanitizeToken,
+} from './providerEndpoint';
+import {
   MAX_HISTORY_MESSAGES,
   normalizeSettings,
   validateSettings,
   type FloatingSettings,
 } from './settings';
-import {
-  extractPayloadContent,
-  extractPayloadError,
-} from './sse';
+import { extractPayloadContent, extractPayloadError } from './sse';
 import type { ChatTransport } from './transport';
 import type { FloatingChatMessage, FloatingNote } from './types';
 
@@ -70,16 +74,111 @@ export function buildMessages(params: {
   return messages;
 }
 
+/** Convert messages to Anthropic's shape (separate system + user/assistant). */
+export function buildAnthropicBody(params: {
+  model: string;
+  messages: FloatingChatMessage[];
+  stream: boolean;
+  reasoningEffort?: FloatingSettings['reasoningEffort'];
+  maxTokens?: number;
+  systemOverride?: string;
+}): Record<string, unknown> {
+  const systemParts: string[] = [];
+  const chatMessages: Array<{ role: 'user' | 'assistant'; content: string }> =
+    [];
+  for (const message of params.messages) {
+    if (message.role === 'system') {
+      if (message.content.trim()) {
+        systemParts.push(message.content.trim());
+      }
+      continue;
+    }
+    const role = message.role === 'assistant' ? 'assistant' : 'user';
+    const content = message.content.trim();
+    if (!content) {
+      continue;
+    }
+    // Anthropic needs alternating roles; merge consecutive same-role turns.
+    const previous = chatMessages[chatMessages.length - 1];
+    if (previous && previous.role === role) {
+      previous.content = `${previous.content}\n\n${content}`;
+    } else {
+      chatMessages.push({ role, content });
+    }
+  }
+  if (params.systemOverride && params.systemOverride.trim()) {
+    systemParts.unshift(params.systemOverride.trim());
+  }
+  if (chatMessages.length === 0) {
+    chatMessages.push({ role: 'user', content: 'Hi' });
+  }
+  const body: Record<string, unknown> = {
+    model: normalizeModelId(params.model, 'anthropic'),
+    max_tokens: params.maxTokens ?? (params.stream ? 1024 : 512),
+    messages: chatMessages,
+    stream: params.stream,
+  };
+  const system = systemParts.join('\n\n').trim();
+  if (system) {
+    body.system = system;
+  }
+  return body;
+}
+
+/**
+ * Build the request body for the selected protocol.
+ * Only safe, widely supported fields are sent: never logprobs, logit_bias,
+ * top_logprobs or messages[].name, so Groq/OpenRouter/DeepSeek/Gemini do not
+ * reject the request with 400.
+ */
 export function buildRequestBody(
   settings: FloatingSettings,
   messages: FloatingChatMessage[],
   stream: boolean,
+  options: { maxTokens?: number } = {},
 ): Record<string, unknown> {
-  return {
-    model: settings.model.trim(),
-    messages,
+  const clean = normalizeSettings(settings);
+  if (clean.protocol === 'anthropic') {
+    const body = buildAnthropicBody({
+      model: clean.model,
+      messages,
+      stream,
+      maxTokens: options.maxTokens,
+    });
+    return body;
+  }
+  const body: Record<string, unknown> = {
+    model: normalizeModelId(clean.model, clean.protocol),
+    messages: messages.map(message => ({
+      role: message.role,
+      content: message.content,
+    })),
     stream,
   };
+  if (typeof options.maxTokens === 'number') {
+    body.max_tokens = options.maxTokens;
+  }
+  if (clean.reasoningEffort && clean.reasoningEffort !== 'default') {
+    body.reasoning_effort = clean.reasoningEffort;
+  }
+  return body;
+}
+
+/** Headers for the selected protocol (auth + version + custom headers). */
+export function buildRequestHeaders(
+  settingsInput: Partial<FloatingSettings>,
+): Record<string, string> {
+  const settings = normalizeSettings(settingsInput);
+  const headers = buildAuthHeaders(
+    settings.protocol,
+    settings.apiKey,
+    settings.customHeaders,
+  );
+  headers['Content-Type'] = 'application/json';
+  if (settings.protocol !== 'anthropic') {
+    headers.Accept = 'text/event-stream, application/json';
+  }
+  return headers;
 }
 
 export interface SendChatParams {
@@ -96,7 +195,7 @@ export interface SendChatHandle {
   abort(): void;
 }
 
-/** Run one OpenAI-compatible chat completion against the given transport. */
+/** Run one chat completion against the given transport. */
 export function sendChat(params: SendChatParams): SendChatHandle {
   const settings = normalizeSettings(params.settings);
   const validation = validateSettings(settings);
@@ -132,17 +231,18 @@ export function sendChat(params: SendChatParams): SendChatHandle {
     settle(() => resolvePromise(reply));
   };
 
-  const url = buildChatCompletionsUrl(settings.baseUrl);
+  const url = buildChatCompletionsUrl(settings.baseUrl, settings.protocol);
   const messages = buildMessages({
     history: params.history,
     prompt: params.prompt,
     systemPrompt: params.systemPrompt,
   });
   const body = buildRequestBody(settings, messages, settings.streaming);
+  const headers = buildRequestHeaders(settings);
 
   try {
     transportHandle = params.transport.stream(
-      { url, apiKey: settings.apiKey, body },
+      { url, apiKey: settings.apiKey, body, headers },
       {
         onDelta(delta) {
           if (settled || aborted || !delta) {
@@ -212,6 +312,28 @@ export function sendChat(params: SendChatParams): SendChatHandle {
   };
 }
 
+/** Read text out of an Anthropic response payload. */
+export function extractAnthropicText(payload: unknown): string {
+  if (!payload || typeof payload !== 'object') {
+    return '';
+  }
+  const content = (payload as { content?: unknown }).content;
+  if (!Array.isArray(content)) {
+    return '';
+  }
+  const parts: string[] = [];
+  for (const block of content) {
+    if (
+      block &&
+      typeof block === 'object' &&
+      typeof (block as { text?: unknown }).text === 'string'
+    ) {
+      parts.push((block as { text: string }).text);
+    }
+  }
+  return parts.join('');
+}
+
 /** Small non-streaming request used by the "Test connection" button. */
 export async function testConnection(
   settingsInput: Partial<FloatingSettings>,
@@ -222,18 +344,32 @@ export async function testConnection(
   if (validation) {
     throw new FloatingApiError(validation.code, validation.message);
   }
-  const url = buildChatCompletionsUrl(settings.baseUrl);
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  if (settings.apiKey) {
-    headers.Authorization = `Bearer ${settings.apiKey}`;
-  }
+  const url = buildChatCompletionsUrl(settings.baseUrl, settings.protocol);
+  const headers = buildRequestHeaders(settings);
+  const body: Record<string, unknown> =
+    settings.protocol === 'anthropic'
+      ? buildAnthropicBody({
+          model: settings.model,
+          messages: [
+            { role: 'user', content: 'Reply with the single word OK.' },
+          ],
+          stream: false,
+          maxTokens: 1,
+          systemOverride: 'Reply with OK.',
+        })
+      : buildRequestBody(
+          settings,
+          [{ role: 'user', content: 'Reply with the single word OK.' }],
+          false,
+          { maxTokens: 1 },
+        );
   let response: Response;
   const controller =
     typeof AbortController === 'undefined' ? null : new AbortController();
-  const timeoutMs = 25000;
+  const timeoutMs = settings.timeoutMs;
+  let timedOut = false;
   const timeoutId = setTimeout(() => {
+    timedOut = true;
     try {
       controller?.abort();
     } catch {
@@ -244,26 +380,28 @@ export async function testConnection(
     response = await fetchImpl(url, {
       method: 'POST',
       headers,
-      body: JSON.stringify({
-        model: settings.model,
-        messages: [{ role: 'user', content: 'Reply with the single word OK.' }],
-        stream: false,
-      }),
+      body: JSON.stringify(body),
       signal: controller?.signal,
     });
   } catch (error) {
     const aborted =
-      error instanceof Error &&
-      (error.name === 'AbortError' || /abort/i.test(error.message));
-    throw new FloatingApiError(
-      aborted ? 'timeout' : 'network',
-      aborted
-        ? `No reply from the provider after ${Math.round(
-            timeoutMs / 1000,
-          )} seconds. Check the Base URL and your connection, then try again.`
-        : 'Network error. Check your connection and the Base URL.',
-      { detail: error instanceof Error ? error.message : undefined },
-    );
+      timedOut ||
+      (error instanceof Error &&
+        (error.name === 'AbortError' || /abort/i.test(error.message)));
+    if (aborted) {
+      throw new FloatingApiError(
+        'timeout',
+        `Timeout after ${Math.round(
+          timeoutMs / 1000,
+        )} seconds at ${url}. Check the Base URL and your connection.`,
+        { url },
+      );
+    }
+    const mapped = mapTransportError(error, url);
+    throw new FloatingApiError(mapped.code, mapped.message, {
+      detail: mapped.detail,
+      url,
+    });
   } finally {
     clearTimeout(timeoutId);
   }
@@ -274,7 +412,7 @@ export async function testConnection(
     text = '';
   }
   if (!response.ok) {
-    throw classifyHttpStatus(response.status, text);
+    throw classifyHttpStatus(response.status, text, url);
   }
   let payload: unknown;
   try {
@@ -282,7 +420,8 @@ export async function testConnection(
   } catch {
     throw new FloatingApiError(
       'bad_response',
-      'The provider sent a response this app could not read.',
+      `Malformed JSON from ${url}. The provider sent a response this app could not read.`,
+      { url, detail: text.slice(0, 200) },
     );
   }
   const providerError = extractPayloadError(payload);
@@ -290,14 +429,30 @@ export async function testConnection(
     throw new FloatingApiError(
       'bad_response',
       `Provider error: ${providerError}`,
+      { url },
     );
   }
-  const content = extractPayloadContent(payload).trim();
+  const content = (
+    settings.protocol === 'anthropic'
+      ? extractAnthropicText(payload)
+      : extractPayloadContent(payload)
+  ).trim();
   if (!content) {
     throw new FloatingApiError(
       'empty_reply',
       'Connected, but the model returned an empty reply. Check the model name.',
+      { url },
     );
   }
   return content.slice(0, 80);
+}
+
+/** Ensure a URL is safe to show: never include a key query parameter. */
+export function sanitizeUrlForDisplay(url: string, apiKey = ''): string {
+  const clean = normalizeBaseUrl(url);
+  const key = sanitizeToken(apiKey);
+  if (!key) {
+    return clean;
+  }
+  return clean.split(key).join('[redacted]');
 }

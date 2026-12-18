@@ -1,5 +1,9 @@
 import { create } from 'zustand';
 import {
+  createDefaultProviderState,
+  type FloatingProviderState,
+} from './providerStore';
+import {
   MAX_HISTORY_MESSAGES,
   MAX_NOTES,
   normalizeSettings,
@@ -26,6 +30,7 @@ export interface FloatingAssistantState {
   playback: FloatingPlaybackProgress;
   bubbleState: FloatingBubbleState;
   settings: FloatingSettings;
+  providerState: FloatingProviderState;
   notes: FloatingNote[];
   messages: FloatingConversationMessage[];
   hydrated: boolean;
@@ -37,6 +42,7 @@ export interface FloatingAssistantState {
   setPlayback: (progress: FloatingPlaybackProgress) => void;
   setBubbleState: (state: FloatingBubbleState) => void;
   setSettings: (settings: FloatingSettings) => void;
+  setProviderState: (state: FloatingProviderState) => void;
   setNotes: (notes: FloatingNote[]) => void;
   addNote: (text: string) => void;
   removeNote: (id: string) => void;
@@ -87,6 +93,7 @@ export const useFloatingStore = create<FloatingAssistantState>()(set => ({
   playback: IDLE_PLAYBACK,
   bubbleState: 'idle',
   settings: normalizeSettings(undefined),
+  providerState: createDefaultProviderState(),
   notes: [],
   messages: [],
   hydrated: false,
@@ -114,6 +121,9 @@ export const useFloatingStore = create<FloatingAssistantState>()(set => ({
   },
   setSettings(settings) {
     set({ settings: normalizeSettings(settings) });
+  },
+  setProviderState(providerState) {
+    set({ providerState });
   },
   setNotes(notes) {
     set({ notes: notes.slice(-MAX_NOTES) });
