@@ -91,14 +91,18 @@ export function classifyHttpStatus(
   if (status === 401 || status === 403) {
     return new FloatingApiError(
       'auth',
-      'Invalid API key or access denied. Check the key in Settings.',
+      `Invalid API key or access denied. Check the key in Settings.${
+        detail ? ` Provider said: ${detail}` : ''
+      }`,
       { status, detail },
     );
   }
   if (status === 404) {
     return new FloatingApiError(
       'not_found',
-      'Endpoint or model not found (404). Check the Base URL and model name.',
+      `Endpoint or model not found (404). Check the Base URL and model name.${
+        detail ? ` Provider said: ${detail}` : ''
+      }`,
       { status, detail },
     );
   }

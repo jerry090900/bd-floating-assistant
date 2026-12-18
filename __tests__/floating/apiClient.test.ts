@@ -79,6 +79,8 @@ describe('apiClient request building', () => {
 
   test('uses the default system prompt when persona and notes are empty', () => {
     expect(composeSystemPrompt('  ', [])).toBe(DEFAULT_SYSTEM_PROMPT);
+    expect(DEFAULT_SYSTEM_PROMPT).toContain('DeviG');
+    expect(DEFAULT_SYSTEM_PROMPT).toContain('English only');
     expect(trimHistory([{ role: 'user', content: '  ' }])).toEqual([]);
   });
 

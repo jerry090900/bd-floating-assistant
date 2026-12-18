@@ -1,9 +1,13 @@
 package com.bdfloating.floating
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.util.TypedValue
 import android.view.HapticFeedbackConstants
@@ -69,6 +73,13 @@ class OverlayBubbleView(context: Context) : View(context) {
     typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     textSize = sp(15f)
   }
+  private val avatarPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+  private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.FILL
+  }
+  private val clipPath = Path()
+  private val avatarRect = RectF()
+  private var avatarBitmap: Bitmap? = null
   private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
   private val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
   private val textBounds = Rect()
@@ -95,7 +106,9 @@ class OverlayBubbleView(context: Context) : View(context) {
   init {
     isClickable = true
     isFocusable = false
-    contentDescription = "BD floating assistant. Tap to open, drag to move, long press for actions."
+    avatarBitmap = FloatingAssistantDeviG.loadAvatar(context, bubbleSizePx)
+    contentDescription =
+      "DeviG floating assistant. Tap to open, drag to move, long press for actions."
     elevation = dp(8).toFloat()
     outlineProvider = object : ViewOutlineProvider() {
       override fun getOutline(view: View, outline: android.graphics.Outline) {
@@ -123,8 +136,30 @@ class OverlayBubbleView(context: Context) : View(context) {
     val center = minOf(cx, cy)
     val radius = (center - dp(4)).coerceAtLeast(1f)
 
-    circlePaint.color = if (pressed) palette.primaryDark else palette.primary
-    canvas.drawCircle(cx, cy, radius, circlePaint)
+    val avatar = avatarBitmap
+    if (avatar != null) {
+      // Circular-cropped DeviG avatar on the bubble.
+      clipPath.reset()
+      clipPath.addCircle(cx, cy, radius, Path.Direction.CW)
+      val saveCount = canvas.save()
+      canvas.clipPath(clipPath)
+      avatarRect.set(cx - radius, cy - radius, cx + radius, cy + radius)
+      canvas.drawBitmap(avatar, null, avatarRect, avatarPaint)
+      if (pressed) {
+        scrimPaint.color = Color.argb(70, 0, 0, 0)
+        canvas.drawCircle(cx, cy, radius, scrimPaint)
+      }
+      canvas.restoreToCount(saveCount)
+    } else {
+      // Fallback when the DeviG image asset is missing.
+      circlePaint.color = if (pressed) palette.primaryDark else palette.primary
+      canvas.drawCircle(cx, cy, radius, circlePaint)
+      labelPaint.color = palette.onPrimary
+      val label = "BD"
+      labelPaint.getTextBounds(label, 0, label.length, textBounds)
+      val baseline = cy - (labelPaint.ascent() + labelPaint.descent()) / 2f
+      canvas.drawText(label, cx, baseline, labelPaint)
+    }
 
     val statusColor = when (statusState) {
       "thinking" -> palette.info
@@ -135,18 +170,12 @@ class OverlayBubbleView(context: Context) : View(context) {
       ringPaint.color = statusColor
       ringPaint.strokeWidth = dp(3).toFloat()
     } else {
-      ringPaint.color = palette.onPrimary
-      ringPaint.alpha = if (pressed) 70 else 36
+      ringPaint.color = if (avatar != null) palette.surface else palette.onPrimary
+      ringPaint.alpha = if (avatar != null) 230 else if (pressed) 70 else 36
       ringPaint.strokeWidth = dp(2).toFloat()
     }
     canvas.drawCircle(cx, cy, radius - dp(1), ringPaint)
     ringPaint.alpha = 255
-
-    labelPaint.color = palette.onPrimary
-    val label = "BD"
-    labelPaint.getTextBounds(label, 0, label.length, textBounds)
-    val baseline = cy - (labelPaint.ascent() + labelPaint.descent()) / 2f
-    canvas.drawText(label, cx, baseline, labelPaint)
 
     if (statusColor != null) {
       val badgeRadius = dp(6).toFloat()

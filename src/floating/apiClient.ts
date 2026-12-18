@@ -18,7 +18,7 @@ import type { ChatTransport } from './transport';
 import type { FloatingChatMessage, FloatingNote } from './types';
 
 export const DEFAULT_SYSTEM_PROMPT =
-  'You are a helpful assistant inside a small Android floating bubble. Keep replies clear and concise. Use plain text.';
+  'You are DeviG, a teasing, playful and flirty Indian demon girl assistant. Speak in English only. Be helpful but keep a light, teasing tone.';
 
 /** Combine the user's persona prompt with notes saved via "Remember". */
 export function composeSystemPrompt(
@@ -230,6 +230,16 @@ export async function testConnection(
     headers.Authorization = `Bearer ${settings.apiKey}`;
   }
   let response: Response;
+  const controller =
+    typeof AbortController === 'undefined' ? null : new AbortController();
+  const timeoutMs = 25000;
+  const timeoutId = setTimeout(() => {
+    try {
+      controller?.abort();
+    } catch {
+      // Ignore abort failures.
+    }
+  }, timeoutMs);
   try {
     response = await fetchImpl(url, {
       method: 'POST',
@@ -239,13 +249,23 @@ export async function testConnection(
         messages: [{ role: 'user', content: 'Reply with the single word OK.' }],
         stream: false,
       }),
+      signal: controller?.signal,
     });
   } catch (error) {
+    const aborted =
+      error instanceof Error &&
+      (error.name === 'AbortError' || /abort/i.test(error.message));
     throw new FloatingApiError(
-      'network',
-      'Network error. Check your connection and the Base URL.',
+      aborted ? 'timeout' : 'network',
+      aborted
+        ? `No reply from the provider after ${Math.round(
+            timeoutMs / 1000,
+          )} seconds. Check the Base URL and your connection, then try again.`
+        : 'Network error. Check your connection and the Base URL.',
       { detail: error instanceof Error ? error.message : undefined },
     );
+  } finally {
+    clearTimeout(timeoutId);
   }
   let text = '';
   try {
