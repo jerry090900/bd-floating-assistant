@@ -20,6 +20,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.LinearLayout.LayoutParams
 import android.widget.ProgressBar
@@ -58,7 +59,9 @@ class OverlayAssistantCardView(
   private val density = resources.displayMetrics.density
   private var palette: FloatingAssistantPalette = palette
 
-  private val dotView: View
+  private val characterView: ImageView
+  private val characterStateView: TextView
+  private val characterCaptionView: TextView
   private val titleView: TextView
   private val collapseButton: TextView
   private val closeButton: TextView
@@ -79,32 +82,76 @@ class OverlayAssistantCardView(
   private var listening = false
   private var statusIsError = false
   private var rawReplyText = ""
+  private var characterState = FloatingAssistantDeviG.STATE_IDLE
 
   init {
     orientation = VERTICAL
     setPadding(dp(16), dp(14), dp(16), dp(14))
     elevation = dp(12).toFloat()
 
-    // Header: app dot + title + collapse + close.
+    // Header: DeviG portrait + title, state, collapse + close.
     val header = LinearLayout(context).apply {
+      orientation = HORIZONTAL
+      gravity = Gravity.TOP
+    }
+    characterView = ImageView(context).apply {
+      scaleType = ImageView.ScaleType.CENTER_CROP
+      clipToOutline = true
+      contentDescription = "DeviG"
+    }
+    header.addView(
+      characterView,
+      LayoutParams(dp(88), dp(110)).apply { marginEnd = dp(12) },
+    )
+
+    val infoColumn = LinearLayout(context).apply {
+      orientation = VERTICAL
+    }
+    val titleRow = LinearLayout(context).apply {
       orientation = HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
     }
-    dotView = View(context)
-    header.addView(dotView, LayoutParams(dp(10), dp(10)).apply { marginEnd = dp(8) })
-
     titleView = TextView(context).apply {
-      text = "BD Assistant"
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+      text = "DeviG"
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
       setTypeface(typeface, Typeface.BOLD)
       maxLines = 1
     }
-    header.addView(titleView, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+    titleRow.addView(titleView, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
 
     collapseButton = makeIconButton("–", "Collapse assistant") { callbacks.onCollapse() }
     closeButton = makeIconButton("×", "Close floating assistant") { callbacks.onClose() }
-    header.addView(collapseButton, LayoutParams(dp(44), dp(44)))
-    header.addView(closeButton, LayoutParams(dp(44), dp(44)))
+    titleRow.addView(collapseButton, LayoutParams(dp(44), dp(44)))
+    titleRow.addView(closeButton, LayoutParams(dp(44), dp(44)))
+    infoColumn.addView(
+      titleRow,
+      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
+    )
+
+    characterStateView = TextView(context).apply {
+      text = FloatingAssistantDeviG.stateLabel(characterState)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+      setTypeface(typeface, Typeface.BOLD)
+    }
+    infoColumn.addView(
+      characterStateView,
+      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
+    )
+
+    characterCaptionView = TextView(context).apply {
+      text = "Teasing demon assistant · English only"
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+      setLineSpacing(dp(2).toFloat(), 1f)
+      setPadding(0, dp(4), 0, 0)
+    }
+    infoColumn.addView(
+      characterCaptionView,
+      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
+    )
+    header.addView(
+      infoColumn,
+      LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { topMargin = dp(2) },
+    )
     addView(header, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
     // Transient status line (Copied, Listening, errors…).
@@ -142,7 +189,7 @@ class OverlayAssistantCardView(
       gravity = Gravity.CENTER_VERTICAL
     }
     input = EditText(context).apply {
-      hint = "Ask BD anything…"
+      hint = "Ask DeviG anything…"
       setSingleLine(true)
       inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
       imeOptions = EditorInfo.IME_ACTION_SEND
@@ -254,6 +301,7 @@ class OverlayAssistantCardView(
       LayoutParams(LayoutParams.MATCH_PARENT, dp(4)).apply { topMargin = dp(8) },
     )
 
+    updateCharacterImage()
     applyPalette(palette)
     updatePlayback(0.0, 0.0, false)
   }
@@ -269,12 +317,6 @@ class OverlayAssistantCardView(
       if (strokeWidth > 0) {
         setStroke(strokeWidth, strokeColor)
       }
-    }
-
-  private fun circle(color: Int): GradientDrawable =
-    GradientDrawable().apply {
-      shape = GradientDrawable.OVAL
-      setColor(color)
     }
 
   private fun makeIconButton(label: String, description: String, onClick: () -> Unit): TextView =
@@ -352,8 +394,10 @@ class OverlayAssistantCardView(
   fun applyPalette(newPalette: FloatingAssistantPalette) {
     palette = newPalette
     setBackground(rounded(dp(18), palette.surface, palette.border, dp(1)))
-    dotView.background = circle(palette.primary)
+    characterView.background = rounded(dp(16), palette.surfaceLight, palette.border, dp(1))
     titleView.setTextColor(palette.text)
+    characterStateView.setTextColor(characterStateColor())
+    characterCaptionView.setTextColor(palette.textMuted)
     collapseButton.setTextColor(palette.textSecondary)
     closeButton.setTextColor(palette.textSecondary)
     statusView.setTextColor(if (statusIsError) palette.error else palette.textSecondary)
@@ -451,6 +495,37 @@ class OverlayAssistantCardView(
     modelButton.contentDescription = "Switch model. Current: $clean"
   }
 
+  /** Show the DeviG state: idle, thinking, speaking or a happy reaction. */
+  fun setCharacterState(state: String?) {
+    val next = FloatingAssistantDeviG.normalizeState(state)
+    if (next == characterState) {
+      return
+    }
+    characterState = next
+    updateCharacterImage()
+    characterStateView.text = FloatingAssistantDeviG.stateLabel(next)
+    characterStateView.setTextColor(characterStateColor())
+    // One short bounce per change keeps it lively without constant animation.
+    characterView.animate().cancel()
+    characterView.scaleX = 0.94f
+    characterView.scaleY = 0.94f
+    characterView.animate().scaleX(1f).scaleY(1f).setDuration(180).start()
+  }
+
+  private fun characterStateColor(): Int = when (characterState) {
+    FloatingAssistantDeviG.STATE_THINKING -> palette.info
+    FloatingAssistantDeviG.STATE_SPEAKING -> palette.success
+    FloatingAssistantDeviG.STATE_HAPPY -> palette.primary
+    else -> palette.textSecondary
+  }
+
+  private fun updateCharacterImage() {
+    val bitmap = FloatingAssistantDeviG.loadState(context, characterState, dp(110))
+    characterView.setImageBitmap(bitmap)
+    characterView.contentDescription =
+      "DeviG, ${FloatingAssistantDeviG.stateLabel(characterState)}"
+  }
+
   fun setInputText(text: String) {
     input.setText(text)
     input.setSelection(input.text?.length ?: 0)
@@ -498,7 +573,7 @@ class OverlayAssistantCardView(
 
   companion object {
     private const val PROGRESS_MAX = 1000
-    const val EMPTY_TEXT = "Ask anything. Tap Mic to talk, or type below."
+    const val EMPTY_TEXT = "Ask DeviG anything. Tap Mic to talk, or type below."
     private val URL_REGEX = Regex("(?i)\\b(?:https?://|www\\.)[^\\s<>\"']+")
   }
 }
