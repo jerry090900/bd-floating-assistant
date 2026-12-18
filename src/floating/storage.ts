@@ -6,6 +6,14 @@ import {
   type FloatingSettings,
 } from './settings';
 import { useFloatingStore } from './floatingStore';
+import {
+  getActiveProfile,
+  normalizeProviderState,
+  PROVIDER_STORAGE_KEYS,
+  setActiveProfile,
+  type FloatingProviderProfile,
+  type FloatingProviderState,
+} from './providerStore';
 import type { FloatingConversationMessage, FloatingNote } from './types';
 
 export const STORAGE_KEYS = {
@@ -42,6 +50,17 @@ async function writeValue(key: string, value: string): Promise<void> {
   }
 }
 
+async function removeValue(key: string): Promise<void> {
+  memory.delete(key);
+  if (isFloatingNativeAvailable()) {
+    try {
+      await floatingBridge.writeSecureValue(key, '');
+    } catch {
+      // Memory copy is already cleared.
+    }
+  }
+}
+
 function parseJson<T>(raw: string | null): T | null {
   if (!raw) {
     return null;
@@ -52,6 +71,12 @@ function parseJson<T>(raw: string | null): T | null {
     return null;
   }
 }
+
+export {
+  readValue as readStorageValue,
+  writeValue as writeStorageValue,
+  removeValue as removeStorageValue,
+};
 
 export async function loadSettings(): Promise<FloatingSettings> {
   const parsed = parseJson<Partial<FloatingSettings>>(
@@ -125,8 +150,8 @@ export async function loadHistory(): Promise<FloatingConversationMessage[]> {
         typeof record.id === 'string' && record.id
           ? record.id
           : `m-${messages.length}`,
-      role,
       content,
+      role,
       createdAt:
         typeof record.createdAt === 'number' ? record.createdAt : Date.now(),
     });
@@ -147,15 +172,125 @@ export function resetStorageMemoryForTests(): void {
   memory.clear();
 }
 
-/** Load settings, notes and history from secure storage into the store. */
+function profileKeyStorageKey(profileId: string): string {
+  return `${PROVIDER_STORAGE_KEYS.profileKeyPrefix}${profileId}`;
+}
+
+/**
+ * Save provider profiles. API keys are never written into the profile JSON:
+ * each key is stored in encrypted storage under its own profile id.
+ */
+export async function persistProviderState(
+  stateInput: FloatingProviderState,
+): Promise<FloatingProviderState> {
+  const state = normalizeProviderState(stateInput);
+  const safeProfiles = state.profiles.map(profile => {
+    const rest: Partial<FloatingProviderProfile> & Record<string, unknown> = {
+      ...profile,
+    };
+    delete rest.apiKey;
+    return rest;
+  });
+  await writeValue(
+    PROVIDER_STORAGE_KEYS.state,
+    JSON.stringify({
+      profiles: safeProfiles,
+      activeProfileId: state.activeProfileId,
+      fallbackProfileId: state.fallbackProfileId,
+    }),
+  );
+  for (const profile of state.profiles) {
+    await writeValue(profileKeyStorageKey(profile.id), profile.apiKey);
+  }
+  return state;
+}
+
+export async function loadProviderState(): Promise<FloatingProviderState | null> {
+  const parsed = parseJson<Partial<FloatingProviderState>>(
+    await readValue(PROVIDER_STORAGE_KEYS.state),
+  );
+  if (!parsed) {
+    return null;
+  }
+  const state = normalizeProviderState(parsed);
+  const profiles: FloatingProviderProfile[] = [];
+  for (const profile of state.profiles) {
+    let apiKey = profile.apiKey;
+    if (!apiKey) {
+      const storedKey = await readValue(profileKeyStorageKey(profile.id));
+      apiKey = typeof storedKey === 'string' ? storedKey.trim() : '';
+    }
+    profiles.push({ ...profile, apiKey });
+  }
+  return normalizeProviderState({ ...state, profiles });
+}
+
+export async function deleteProviderKey(profileId: string): Promise<void> {
+  await removeValue(profileKeyStorageKey(profileId));
+}
+
+/**
+ * Build provider state from the old single-settings storage on first launch
+ * after the upgrade, so existing users keep their Base URL, model and key.
+ */
+export function migrateSettingsToProviderState(
+  settings: FloatingSettings,
+): FloatingProviderState {
+  const presetId =
+    settings.baseUrl === 'https://api.openai.com/v1' || settings.baseUrl === ''
+      ? 'openai'
+      : 'custom';
+  const profile: FloatingProviderProfile = {
+    id: 'default-openai',
+    name: presetId === 'openai' ? 'OpenAI' : 'Imported profile',
+    presetId,
+    protocol: settings.protocol,
+    baseUrl: settings.baseUrl || 'https://api.openai.com/v1',
+    model: settings.model,
+    apiKey: settings.apiKey,
+    customHeaders: settings.customHeaders,
+    reasoningEffort: settings.reasoningEffort,
+    timeoutMs: settings.timeoutMs,
+    cachedModels: [],
+    lastCheckedAt: null,
+    recentModels: [],
+  };
+  return normalizeProviderState({
+    profiles: [profile],
+    activeProfileId: profile.id,
+    fallbackProfileId: null,
+  });
+}
+
+/** Load settings, profiles, notes and history from secure storage into the store. */
 export async function hydrateFloatingStore(): Promise<void> {
-  const [settings, notes, history] = await Promise.all([
+  const [settings, notes, history, storedProviders] = await Promise.all([
     loadSettings(),
     loadNotes(),
     loadHistory(),
+    loadProviderState(),
   ]);
+  let providerState = storedProviders;
+  if (!providerState) {
+    providerState = migrateSettingsToProviderState(settings);
+    providerState = await persistProviderState(providerState);
+  }
+  const activeProfile = getActiveProfile(providerState);
+  const activeSettings = normalizeSettings({
+    ...settings,
+    baseUrl: activeProfile.baseUrl,
+    apiKey: activeProfile.apiKey,
+    model: activeProfile.model || settings.model,
+    protocol: activeProfile.protocol,
+    reasoningEffort: activeProfile.reasoningEffort,
+    timeoutMs: activeProfile.timeoutMs,
+    customHeaders: activeProfile.customHeaders,
+  });
+  await persistSettings(activeSettings);
+  const syncedState = setActiveProfile(providerState, activeProfile.id);
   useFloatingStore.setState({
-    settings,
+    settings: activeSettings,
+    providerState: syncedState,
     notes,
     messages: history,
     hydrated: true,

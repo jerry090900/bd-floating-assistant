@@ -38,6 +38,7 @@ export interface FloatingAssistantNativeModule {
     url: string,
     apiKey: string,
     bodyJson: string,
+    headersJson?: string,
   ): void;
   abortStream(requestId: string): void;
   speakText(requestId: string, text: string): void;
@@ -45,6 +46,7 @@ export interface FloatingAssistantNativeModule {
   readSecureValue(key: string): Promise<string | null>;
   writeSecureValue(key: string, value: string): Promise<boolean>;
   readClipboard(): Promise<string | null>;
+  writeClipboard(text: string): Promise<boolean>;
 }
 
 export const FLOATING_EVENTS = {
@@ -220,8 +222,15 @@ export const floatingBridge = {
     url: string,
     apiKey: string,
     bodyJson: string,
+    headersJson?: string,
   ): void {
-    requireNative().streamChat(requestId, url, apiKey, bodyJson);
+    requireNative().streamChat(
+      requestId,
+      url,
+      apiKey,
+      bodyJson,
+      headersJson ?? '{}',
+    );
   },
 
   abortStream(requestId: string): void {
@@ -271,6 +280,18 @@ export const floatingBridge = {
       return typeof value === 'string' ? value : null;
     } catch {
       return null;
+    }
+  },
+
+  async writeClipboard(text: string): Promise<boolean> {
+    const native = getNative();
+    if (!native) {
+      return false;
+    }
+    try {
+      return await native.writeClipboard(text);
+    } catch {
+      return false;
     }
   },
 };
