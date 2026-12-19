@@ -1,647 +1,710 @@
 import {
-  buildAuthHeaders,
+  isFloatingProtocol,
+  isLocalBaseUrl,
   normalizeBaseUrl,
-  normalizeDiscoveredModels,
-  normalizeModelId,
+  parseModelList,
   sanitizeCustomHeaders,
   sanitizeInline,
   sanitizeToken,
+  trimBaseUrl,
   type DiscoveredModelInfo,
   type FloatingProtocol,
 } from './providerEndpoint';
 import {
-  findProviderByBaseUrl,
-  getProviderPreset,
-  type FloatingProviderId,
-} from './providers';
-import {
-  DEFAULT_TIMEOUT_MS,
-  normalizeModel,
-  normalizeReasoningEffort,
-  normalizeTimeoutMs,
-  type FloatingReasoningEffort,
+  DEFAULT_PROTOCOL,
+  normalizeSettings,
+  validateSettings,
   type FloatingSettings,
 } from './settings';
+import type { FloatingModelSwitchTarget } from './types';
 
-export interface FloatingProviderProfile {
+export const PROVIDER_STORE_VERSION = 2;
+export const MAX_PROFILES = { value: 12 };
+export const MAX_DISCOVERED_MODELS = { value: 200 };
+
+export interface ProviderProfile {
   id: string;
   name: string;
-  presetId: FloatingProviderId;
   protocol: FloatingProtocol;
   baseUrl: string;
-  model: string;
-  /** Kept in memory only. Persisted separately in encrypted storage by id. */
   apiKey: string;
-  customHeaders: Record<string, string>;
-  reasoningEffort: FloatingReasoningEffort;
+  model: string;
   timeoutMs: number;
-  cachedModels: DiscoveredModelInfo[];
-  lastCheckedAt: number | null;
-  recentModels: string[];
+  customHeaders: Record<string, string>;
+  favoriteModels: string[];
+  discoveredModels: DiscoveredModelInfo[];
+  /** 
+   * Local provider system prompt / persona for this profile. Never exported
+   * by default: exportProviderConfig strips it unless explicitly kept out.
+   */
+  systemPrompt?: string;
 }
 
-export interface FloatingProviderState {
-  profiles: FloatingProviderProfile[];
+export interface ProviderState {
+  version: number;
   activeProfileId: string;
   fallbackProfileId: string | null;
+  profiles: ProviderProfile[];
+  recentModels: Record<string, string[]>;
 }
 
-export const PROVIDER_STORAGE_KEYS = {
-  state: 'bd.floating.providers.v2',
-  profileKeyPrefix: 'bd.floating.providerKey.v1.',
-} as const;
+export interface ProviderConfigExport {
+  format: 'bd-floating-assistant-provider-config';
+  version: number;
+  exportedAt: string;
+  activeProfileId: string;
+  fallbackProfileId: string | null;
+  profiles: Array<Record<string, unknown>>;
+}
 
-export const MAX_RECENT_MODELS = 8;
-const MAX_CACHED_MODELS = 5000;
+/** Profile fields safe to write into provider config backup files. */
+const EXPORTABLE_PROFILE_FIELDS = [
+  'id',
+  'name',
+  'protocol',
+  'baseUrl',
+  'apiKey',
+  'model',
+  'timeoutMs',
+  'customHeaders',
+  'favoriteModels',
+  'discoveredModels',
+] as const;
 
-let idCounter = 0;
+/**
+ * Return a copy of a profile safe for export. The local persona/systemPrompt
+ * is never included. API keys are cleared unless includeApiKeys is true.
+ */
+export function exportableProfile(
+  profile: ProviderProfile,
+  includeApiKeys: boolean,
+): Record<string, unknown> {
+  const source = profile as unknown as Record<string, unknown>;
+  const output: Record<string, unknown> = {};
+  for (const field of EXPORTABLE_PROFILE_FIELDS) {
+    output[field] = source[field];
+  }
+  output.apiKey = includeApiKeys ? profile.apiKey : '';
+  return output;
+}
 
-export function makeProfileId(): string {
-  idCounter += 1;
-  return `p-${Date.now().toString(36)}-${idCounter}-${Math.random()
+function newProfileId(): string {
+  return `profile-${Date.now().toString(36)}-${Math.random()
     .toString(36)
-    .slice(2, 6)}`;
+    .slice(2, 8)}`;
 }
 
-function cleanProfileName(value: unknown, fallback: string): string {
-  const clean = sanitizeInline(value).slice(0, 60);
-  return clean || fallback;
+function normalizeProtocol(
+  value: unknown,
+  baseUrl: string,
+): FloatingProtocol {
+  if (isFloatingProtocol(value)) {
+    return value;
+  }
+  return isLocalBaseUrl(baseUrl) ? 'ollama' : DEFAULT_PROTOCOL;
+}
+
+export function normalizeTimeoutMs(value: unknown): number {
+  const numeric = typeof value === 'string' ? Number(value.trim()) : value;
+  if (typeof numeric === 'number' && Number.isFinite(numeric)) {
+    return Math.min(180_000, Math.max(5_000, Math.round(numeric)));
+  }
+  return 0;
+}
+
+export function sanitizeFavoriteModels(input: unknown): string[] {
+  if (!Array.isArray(input)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of input) {
+    const id = sanitizeToken(item);
+    if (!id || seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    result.push(id);
+  }
+  return result.slice(0, 40);
 }
 
 export function normalizeProfile(
-  input: Partial<FloatingProviderProfile> | null | undefined,
-): FloatingProviderProfile {
-  const raw = input ?? {};
-  const baseUrl = normalizeBaseUrl(
-    typeof raw.baseUrl === 'string' ? raw.baseUrl : '',
-  );
-  const presetId: FloatingProviderId =
-    typeof raw.presetId === 'string' && raw.presetId === 'custom'
-      ? 'custom'
-      : getProviderPreset(
-          typeof raw.presetId === 'string' ? raw.presetId : 'custom',
-        ).id;
-  const matchedPreset =
-    presetId !== 'custom' && baseUrl ? presetId : findProviderByBaseUrl(baseUrl);
-  const preset = getProviderPreset(
-    baseUrl ? (matchedPreset === 'custom' ? 'custom' : matchedPreset) : presetId,
-  );
-  const protocol: FloatingProtocol =
-    raw.protocol === 'anthropic' ||
-    raw.protocol === 'ollama' ||
-    raw.protocol === 'openai-compatible'
-      ? raw.protocol
-      : preset.protocol;
-  const model = normalizeModel(raw.model) || preset.models[0] || '';
-  const cachedModels = normalizeDiscoveredModels(raw.cachedModels).slice(
-    0,
-    MAX_CACHED_MODELS,
-  );
-  const recent = Array.isArray(raw.recentModels)
-    ? Array.from(
-        new Set(
-          raw.recentModels.map(item => sanitizeToken(item)).filter(Boolean),
-        ),
-      ).slice(0, MAX_RECENT_MODELS)
-    : [];
-  const fallbackName =
-    presetId === 'custom'
-      ? baseUrl
-        ? providerLabelForUrl(baseUrl)
-        : 'Custom provider'
-      : preset.name;
-  return {
-    id:
-      typeof raw.id === 'string' && raw.id.trim()
-        ? raw.id.trim().replace(/[^A-Za-z0-9_-]/g, '')
-        : makeProfileId(),
-    name: cleanProfileName(raw.name, fallbackName),
-    presetId,
+  input: Partial<ProviderProfile>,
+  index = 0,
+): ProviderProfile {
+  const baseUrl = normalizeBaseUrl(String(input.baseUrl ?? ''));
+  const protocol = normalizeProtocol(input.protocol, baseUrl);
+  const timeoutMs = normalizeTimeoutMs(input.timeoutMs);
+  const name =
+    sanitizeInline(input.name).slice(0, 60) ||
+    `Provider ${index + 1}`;
+  const id = sanitizeToken(input.id) || newProfileId();
+  const profile: ProviderProfile = {
+    id,
+    name,
     protocol,
     baseUrl,
-    model,
-    apiKey: sanitizeToken(raw.apiKey),
-    customHeaders: sanitizeCustomHeaders(raw.customHeaders),
-    reasoningEffort: normalizeReasoningEffort(raw.reasoningEffort),
-    timeoutMs: normalizeTimeoutMs(raw.timeoutMs),
-    cachedModels,
-    lastCheckedAt:
-      typeof raw.lastCheckedAt === 'number' &&
-      Number.isFinite(raw.lastCheckedAt) &&
-      raw.lastCheckedAt > 0
-        ? raw.lastCheckedAt
-        : null,
-    recentModels: recent,
+    apiKey: sanitizeToken(input.apiKey),
+    model: sanitizeToken(input.model),
+    timeoutMs: timeoutMs > 0 ? timeoutMs : 0,
+    customHeaders: sanitizeCustomHeaders(input.customHeaders),
+    favoriteModels: sanitizeFavoriteModels(input.favoriteModels),
+    discoveredModels: Array.isArray(input.discoveredModels)
+      ? input.discoveredModels.slice(0, MAX_DISCOVERED_MODELS.value)
+      : [],
+  };
+  if (typeof input.systemPrompt === 'string' && input.systemPrompt.trim()) {
+    profile.systemPrompt = input.systemPrompt;
+  }
+  return profile;
+}
+
+export function validateProfile(
+  profile: ProviderProfile,
+  options: { allowMissingModel?: boolean; allowMissingKey?: boolean } = {},
+): string | null {
+  const baseUrl = trimBaseUrl(profile.baseUrl);
+  if (!baseUrl) {
+    return 'Base URL is required.';
+  }
+  if (!/^https?:\/\/[^\s/]+/i.test(baseUrl)) {
+    return 'Base URL must start with https:// (for example https://api.openai.com/v1).';
+  }
+  const isLocal = isLocalBaseUrl(baseUrl);
+  if (/^http:\/\//i.test(baseUrl) && !isLocal) {
+    return 'Base URL must use HTTPS. Use http only for localhost or a local test server.';
+  }
+  if (profile.protocol === 'anthropic' && !isLocal && !/anthropic\.com/i.test(baseUrl)) {
+    return 'Protocol Anthropic works with https://api.anthropic.com (or a local test server).';
+  }
+  const key = sanitizeToken(profile.apiKey);
+  if (!key && profile.protocol !== 'ollama' && !isLocal && !options.allowMissingKey) {
+    return 'API key is required for this provider.';
+  }
+  const model = sanitizeToken(profile.model);
+  if (!model && !options.allowMissingModel) {
+    return 'Model name is required.';
+  }
+  return null;
+}
+
+export function profileToSettings(
+  profile: ProviderProfile,
+  current: FloatingSettings,
+): FloatingSettings {
+  return normalizeSettings({
+    ...current,
+    protocol: profile.protocol,
+    baseUrl: profile.baseUrl,
+    apiKey: profile.apiKey,
+    model: profile.model,
+    timeoutMs: profile.timeoutMs > 0 ? profile.timeoutMs : current.timeoutMs,
+    customHeaders: profile.customHeaders,
+    favoriteModels: profile.favoriteModels,
+    systemPrompt: profile.systemPrompt ?? current.systemPrompt,
+  });
+}
+
+export function fallbackProfileToSettings(
+  profile: ProviderProfile,
+  current: FloatingSettings,
+): FloatingSettings {
+  return normalizeSettings({
+    ...profileToSettings(profile, current),
+    systemPrompt: current.systemPrompt,
+  });
+}
+
+/** Read-only settings for a fallback profile, never using the active key for another host. */
+export function fallbackProfileForRequest(
+  profile: ProviderProfile,
+  current: FloatingSettings,
+): FloatingSettings {
+  const settings = profileToSettings(profile, current);
+  // Fallback must carry its own key unless it points at the same Base URL.
+  if (
+    profile.protocol !== 'ollama' &&
+    !isLocalBaseUrl(settings.baseUrl) &&
+    normalizeBaseUrl(profile.baseUrl).toLowerCase() !==
+      normalizeBaseUrl(current.baseUrl).toLowerCase()
+  ) {
+    settings.apiKey = profile.apiKey.trim();
+  }
+  return settings;
+}
+
+export function createDefaultProfile(
+  input: {
+    protocol?: FloatingProtocol;
+    baseUrl: string;
+    apiKey?: string;
+    model: string;
+    timeoutMs?: number;
+  },
+  name = 'My provider',
+): ProviderProfile {
+  return normalizeProfile({
+    name,
+    protocol: input.protocol ?? DEFAULT_PROTOCOL,
+    baseUrl: input.baseUrl,
+    apiKey: input.apiKey ?? '',
+    model: input.model,
+    timeoutMs: input.timeoutMs,
+  });
+}
+
+export function createDefaultProviderState(
+  settingsInput: FloatingSettings,
+): ProviderState {
+  const settings = normalizeSettings(settingsInput);
+  const profile = normalizeProfile(
+    {
+      name: profileNameFor(settings),
+      protocol: settings.protocol,
+      baseUrl: settings.baseUrl,
+      apiKey: settings.apiKey,
+      model: settings.model,
+      timeoutMs: settings.timeoutMs,
+      customHeaders: settings.customHeaders,
+      favoriteModels: settings.favoriteModels,
+      systemPrompt: settings.systemPrompt,
+    },
+    0,
+  );
+  return {
+    version: PROVIDER_STORE_VERSION,
+    activeProfileId: profile.id,
+    fallbackProfileId: null,
+    profiles: [profile],
+    recentModels: {},
   };
 }
 
-function providerLabelForUrl(baseUrl: string): string {
-  const match = /^https?:\/\/([^/?#]+)/i.exec(baseUrl);
-  return match ? match[1] : 'Custom provider';
+export function profileNameFor(settings: FloatingSettings): string {
+  if (settings.protocol === 'anthropic') {
+    return 'Anthropic';
+  }
+  if (settings.protocol === 'ollama') {
+    return 'Ollama (local)';
+  }
+  const base = settings.baseUrl.toLowerCase();
+  if (base.includes('openrouter.ai')) {
+    return 'OpenRouter';
+  }
+  if (base.includes('groq.com')) {
+    return 'Groq';
+  }
+  if (base.includes('deepseek.com')) {
+    return 'DeepSeek';
+  }
+  if (base.includes('generativelanguage.googleapis.com')) {
+    return 'Google Gemini';
+  }
+  if (base.includes('localhost') || base.includes('10.0.2.2')) {
+    return 'Local server';
+  }
+  return 'OpenAI-compatible';
 }
 
-export function createProfile(
-  input: Partial<FloatingProviderProfile> = {},
-): FloatingProviderProfile {
-  const id = makeProfileId();
-  return normalizeProfile({ ...input, id });
+export function getActiveProfile(state: ProviderState): ProviderProfile | undefined {
+  return state.profiles.find(profile => profile.id === state.activeProfileId);
 }
 
-export function createDefaultProviderState(): FloatingProviderState {
-  const profile = normalizeProfile({
-    id: 'default-openai',
-    name: 'OpenAI',
-    presetId: 'openai',
-    protocol: 'openai-compatible',
-    baseUrl: 'https://api.openai.com/v1',
-    model: 'gpt-4o-mini',
-    apiKey: '',
-    timeoutMs: DEFAULT_TIMEOUT_MS,
-  });
+export function getFallbackProfile(
+  state: ProviderState,
+): ProviderProfile | undefined {
+  if (!state.fallbackProfileId) {
+    return undefined;
+  }
+  const fallback = state.profiles.find(
+    profile => profile.id === state.fallbackProfileId,
+  );
+  if (!fallback || fallback.id === state.activeProfileId) {
+    return undefined;
+  }
+  return fallback;
+}
+
+export function setActiveProfile(
+  state: ProviderState,
+  profileId: string,
+): ProviderState {
+  if (!state.profiles.some(profile => profile.id === profileId)) {
+    return state;
+  }
+  if (profileId === state.activeProfileId) {
+    return state;
+  }
+  const fallbackProfileId =
+    state.fallbackProfileId === profileId ? null : state.fallbackProfileId;
+  return { ...state, activeProfileId: profileId, fallbackProfileId };
+}
+
+export function setFallbackProfile(
+  state: ProviderState,
+  profileId: string | null,
+): ProviderState {
+  if (profileId === null) {
+    return state.fallbackProfileId === null
+      ? state
+      : { ...state, fallbackProfileId: null };
+  }
+  if (
+    profileId === state.activeProfileId ||
+    !state.profiles.some(profile => profile.id === profileId)
+  ) {
+    return state;
+  }
+  return state.fallbackProfileId === profileId
+    ? state
+    : { ...state, fallbackProfileId: profileId };
+}
+
+export function addProfile(
+  state: ProviderState,
+  profileInput: Partial<ProviderProfile>,
+): { state: ProviderState; profile: ProviderProfile } {
+  const profile = normalizeProfile(profileInput, state.profiles.length);
+  if (state.profiles.length >= MAX_PROFILES.value) {
+    return { state, profile };
+  }
   return {
-    profiles: [profile],
-    activeProfileId: profile.id,
-    fallbackProfileId: null,
+    state: { ...state, profiles: [...state.profiles, profile] },
+    profile,
+  };
+}
+
+export function updateProfile(
+  state: ProviderState,
+  profileId: string,
+  patch: Partial<ProviderProfile>,
+): ProviderState {
+  let changed = false;
+  const profiles = state.profiles.map(profile => {
+    if (profile.id !== profileId) {
+      return profile;
+    }
+    const merged: Partial<ProviderProfile> = { ...profile, ...patch, id: profile.id };
+    if (patch.systemPrompt !== undefined) {
+      merged.systemPrompt = patch.systemPrompt.trim()
+        ? patch.systemPrompt
+        : undefined;
+    }
+    const next = normalizeProfile(merged);
+    if (JSON.stringify(next) !== JSON.stringify(profile)) {
+      changed = true;
+    }
+    return next;
+  });
+  return changed ? { ...state, profiles } : state;
+}
+
+export function removeProfile(
+  state: ProviderState,
+  profileId: string,
+): ProviderState {
+  if (state.profiles.length <= 1) {
+    return state;
+  }
+  const remaining = state.profiles.filter(profile => profile.id !== profileId);
+  if (remaining.length === state.profiles.length) {
+    return state;
+  }
+  const activeProfileId =
+    state.activeProfileId === profileId
+      ? remaining[0].id
+      : state.activeProfileId;
+  const fallbackProfileId =
+    state.fallbackProfileId === profileId ? null : state.fallbackProfileId;
+  const recentModels = { ...state.recentModels };
+  delete recentModels[profileId];
+  return {
+    ...state,
+    activeProfileId,
+    fallbackProfileId,
+    profiles: remaining,
+    recentModels,
+  };
+}
+
+export function rememberRecentModel(
+  state: ProviderState,
+  profileId: string,
+  modelId: string,
+): ProviderState {
+  const clean = sanitizeToken(modelId);
+  if (!clean || !state.profiles.some(profile => profile.id === profileId)) {
+    return state;
+  }
+  const existing = state.recentModels[profileId] ?? [];
+  const next = [clean, ...existing.filter(item => item !== clean)].slice(0, 8);
+  if (
+    existing.length === next.length &&
+    existing.every((item, index) => item === next[index])
+  ) {
+    return state;
+  }
+  return {
+    ...state,
+    recentModels: { ...state.recentModels, [profileId]: next },
   };
 }
 
 export function normalizeProviderState(
-  input: Partial<FloatingProviderState> | null | undefined,
-): FloatingProviderState {
-  const raw = input ?? {};
-  const profiles: FloatingProviderProfile[] = [];
+  input: unknown,
+  settingsFallback: FloatingSettings,
+): ProviderState {
+  const raw =
+    input && typeof input === 'object'
+      ? (input as Partial<ProviderState>)
+      : null;
+  if (!raw || !Array.isArray(raw.profiles) || raw.profiles.length === 0) {
+    return createDefaultProviderState(settingsFallback);
+  }
   const seen = new Set<string>();
-  if (Array.isArray(raw.profiles)) {
-    for (const entry of raw.profiles) {
-      if (!entry || typeof entry !== 'object') {
-        continue;
-      }
-      const profile = normalizeProfile(entry);
-      if (seen.has(profile.id)) {
-        continue;
-      }
-      seen.add(profile.id);
-      profiles.push(profile);
+  const profiles: ProviderProfile[] = [];
+  for (const item of raw.profiles) {
+    if (!item || typeof item !== 'object') {
+      continue;
+    }
+    const profile = normalizeProfile(item as Partial<ProviderProfile>, profiles.length);
+    if (seen.has(profile.id)) {
+      continue;
+    }
+    seen.add(profile.id);
+    profiles.push(profile);
+    if (profiles.length >= MAX_PROFILES.value) {
+      break;
     }
   }
   if (profiles.length === 0) {
-    return createDefaultProviderState();
+    return createDefaultProviderState(settingsFallback);
   }
-  const activeProfileId =
-    typeof raw.activeProfileId === 'string' &&
-    profiles.some(profile => profile.id === raw.activeProfileId)
-      ? raw.activeProfileId
-      : profiles[0].id;
+  const activeProfileId = profiles.some(
+    profile => profile.id === raw.activeProfileId,
+  )
+    ? (raw.activeProfileId as string)
+    : profiles[0].id;
   const fallbackProfileId =
     typeof raw.fallbackProfileId === 'string' &&
     raw.fallbackProfileId !== activeProfileId &&
     profiles.some(profile => profile.id === raw.fallbackProfileId)
       ? raw.fallbackProfileId
       : null;
-  return { profiles, activeProfileId, fallbackProfileId };
-}
-
-export function getActiveProfile(
-  state: FloatingProviderState,
-): FloatingProviderProfile {
-  return (
-    state.profiles.find(profile => profile.id === state.activeProfileId) ??
-    state.profiles[0]
-  );
-}
-
-export function getFallbackProfile(
-  state: FloatingProviderState,
-): FloatingProviderProfile | null {
-  if (!state.fallbackProfileId) {
-    return null;
+  const recentModels: Record<string, string[]> = {};
+  if (raw.recentModels && typeof raw.recentModels === 'object') {
+    for (const [profileId, models] of Object.entries(raw.recentModels)) {
+      if (!profiles.some(profile => profile.id === profileId)) {
+        continue;
+      }
+      const clean = sanitizeFavoriteModels(models).slice(0, 8);
+      if (clean.length > 0) {
+        recentModels[profileId] = clean;
+      }
+    }
   }
-  const fallback =
-    state.profiles.find(profile => profile.id === state.fallbackProfileId) ??
-    null;
-  if (!fallback || fallback.id === state.activeProfileId) {
-    return null;
-  }
-  return fallback;
-}
-
-export function updateProfile(
-  state: FloatingProviderState,
-  id: string,
-  patch: Partial<FloatingProviderProfile>,
-): FloatingProviderState {
   return {
-    ...state,
+    version: PROVIDER_STORE_VERSION,
+    activeProfileId,
+    fallbackProfileId,
+    profiles,
+    recentModels,
+  };
+}
+
+export function exportProviderConfig(
+  state: ProviderState,
+  options: { includeApiKeys?: boolean } = {},
+): ProviderConfigExport {
+  const includeApiKeys = options.includeApiKeys === true;
+  return {
+    format: 'bd-floating-assistant-provider-config',
+    version: PROVIDER_STORE_VERSION,
+    exportedAt: new Date().toISOString(),
+    activeProfileId: state.activeProfileId,
+    fallbackProfileId: state.fallbackProfileId,
     profiles: state.profiles.map(profile =>
-      profile.id === id
-        ? normalizeProfile({ ...profile, ...patch, id: profile.id })
-        : profile,
+      exportableProfile(profile, includeApiKeys),
     ),
   };
 }
 
-export function addProfile(
-  state: FloatingProviderState,
-  input: Partial<FloatingProviderProfile>,
-): FloatingProviderState {
-  const profile = createProfile(input);
-  return {
-    ...state,
-    profiles: [...state.profiles, profile],
-  };
+export interface ImportResult {
+  state: ProviderState;
+  importedProfiles: number;
+  error: string | null;
 }
 
-export function duplicateProfile(
-  state: FloatingProviderState,
-  id: string,
-): FloatingProviderState {
-  const source = state.profiles.find(profile => profile.id === id);
-  if (!source) {
-    return state;
+export function importProviderConfig(
+  text: string,
+  current: ProviderState,
+): ImportResult {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    return { state: current, importedProfiles: 0, error: 'Invalid JSON.' };
   }
-  const copy = createProfile({
-    ...source,
-    id: undefined,
-    name: `${source.name} copy`.slice(0, 60),
-    apiKey: source.apiKey,
+  if (!payload || typeof payload !== 'object') {
+    return { state: current, importedProfiles: 0, error: 'Invalid config.' };
+  }
+  const raw = payload as Partial<ProviderConfigExport>;
+  if (!Array.isArray(raw.profiles)) {
+    return { state: current, importedProfiles: 0, error: 'Invalid config.' };
+  }
+  const seen = new Set<string>();
+  const incoming: ProviderProfile[] = [];
+  raw.profiles.forEach((entry, index) => {
+    if (!entry || typeof entry !== 'object') {
+      return;
+    }
+    const profile = normalizeProfile(entry as Partial<ProviderProfile>, index);
+    if (seen.has(profile.id)) {
+      profile.id = newProfileId();
+    }
+    seen.add(profile.id);
+    incoming.push(profile);
   });
-  return { ...state, profiles: [...state.profiles, copy] };
-}
-
-export function renameProfile(
-  state: FloatingProviderState,
-  id: string,
-  name: string,
-): FloatingProviderState {
-  const clean = cleanProfileName(name, '');
-  if (!clean) {
-    return state;
+  if (incoming.length === 0) {
+    return { state: current, importedProfiles: 0, error: 'Invalid config.' };
   }
-  return updateProfile(state, id, { name: clean });
-}
-
-export function deleteProfile(
-  state: FloatingProviderState,
-  id: string,
-): FloatingProviderState {
-  if (state.profiles.length <= 1) {
-    return state;
+  const existingIds = new Set(current.profiles.map(profile => profile.id));
+  let profiles = [...current.profiles];
+  let importedProfiles = 0;
+  for (const profile of incoming) {
+    if (profiles.length >= MAX_PROFILES.value) {
+      break;
+    }
+    if (existingIds.has(profile.id)) {
+      profiles = profiles.map(item => (item.id === profile.id ? profile : item));
+    } else {
+      profiles.push(profile);
+      existingIds.add(profile.id);
+    }
+    importedProfiles += 1;
   }
-  const profiles = state.profiles.filter(profile => profile.id !== id);
-  const activeProfileId =
-    state.activeProfileId === id ? profiles[0].id : state.activeProfileId;
+  if (importedProfiles === 0) {
+    return {
+      state: current,
+      importedProfiles: 0,
+      error: `The profile limit (${MAX_PROFILES.value}) is reached.`,
+    };
+  }
+  const activeProfileId = profiles.some(
+    profile => profile.id === raw.activeProfileId,
+  )
+    ? (raw.activeProfileId as string)
+    : current.activeProfileId;
   const fallbackProfileId =
-    state.fallbackProfileId === id || state.fallbackProfileId === activeProfileId
-      ? null
-      : state.fallbackProfileId;
-  return { profiles, activeProfileId, fallbackProfileId };
-}
-
-export function setActiveProfile(
-  state: FloatingProviderState,
-  id: string,
-): FloatingProviderState {
-  if (!state.profiles.some(profile => profile.id === id)) {
-    return state;
-  }
+    typeof raw.fallbackProfileId === 'string' &&
+    raw.fallbackProfileId !== activeProfileId &&
+    profiles.some(profile => profile.id === raw.fallbackProfileId)
+      ? raw.fallbackProfileId
+      : current.fallbackProfileId;
   return {
-    ...state,
-    activeProfileId: id,
-    fallbackProfileId:
-      state.fallbackProfileId === id ? null : state.fallbackProfileId,
-  };
-}
-
-export function setFallbackProfile(
-  state: FloatingProviderState,
-  id: string | null,
-): FloatingProviderState {
-  if (!id || id === state.activeProfileId) {
-    return { ...state, fallbackProfileId: null };
-  }
-  if (!state.profiles.some(profile => profile.id === id)) {
-    return state;
-  }
-  return { ...state, fallbackProfileId: id };
-}
-
-export function cacheProfileModels(
-  state: FloatingProviderState,
-  id: string,
-  models: DiscoveredModelInfo[],
-  checkedAt: number = Date.now(),
-): FloatingProviderState {
-  return updateProfile(state, id, {
-    cachedModels: normalizeDiscoveredModels(models).slice(0, MAX_CACHED_MODELS),
-    lastCheckedAt: checkedAt,
-  });
-}
-
-export function rememberRecentModel(
-  state: FloatingProviderState,
-  id: string,
-  model: string,
-): FloatingProviderState {
-  const clean = sanitizeToken(model);
-  const profile = state.profiles.find(item => item.id === id);
-  if (!clean || !profile) {
-    return state;
-  }
-  const recentModels = [
-    clean,
-    ...profile.recentModels.filter(item => item !== clean),
-  ].slice(0, MAX_RECENT_MODELS);
-  return updateProfile(state, id, { recentModels });
-}
-
-export function profileSupportsKeyless(profile: FloatingProviderProfile): boolean {
-  return (
-    profile.protocol === 'ollama' ||
-    getProviderPreset(profile.presetId).keyOptional
-  );
-}
-
-/** Convert a profile into the runtime chat settings. */
-export function profileToSettings(
-  profile: FloatingProviderProfile,
-  base: Partial<FloatingSettings> = {},
-): FloatingSettings {
-  return {
-    baseUrl: profile.baseUrl,
-    apiKey: profile.apiKey,
-    model: normalizeModelId(profile.model, profile.protocol),
-    favoriteModels: base.favoriteModels ?? [],
-    systemPrompt: typeof base.systemPrompt === 'string' ? base.systemPrompt : '',
-    streaming: base.streaming ?? true,
-    protocol: profile.protocol,
-    reasoningEffort: profile.reasoningEffort,
-    timeoutMs: profile.timeoutMs,
-    customHeaders: profile.customHeaders,
+    state: {
+      ...current,
+      activeProfileId,
+      fallbackProfileId,
+      profiles,
+    },
+    importedProfiles,
+    error: null,
   };
 }
 
 export interface ModelSwitchTarget {
   profileId: string;
+  profileName: string;
   model: string;
   label: string;
 }
 
-/**
- * Entries that the floating card model chip cycles through:
- * active profile favorites, then the active model, then every other saved
- * provider profile ("Provider · Model").
- */
+/** Build the ordered list of models that the bubble can cycle through. */
 export function buildModelSwitchTargets(
-  state: FloatingProviderState,
-  favoriteModels: string[],
+  state: ProviderState,
+  extraModels: string[] = [],
 ): ModelSwitchTarget[] {
-  const active = getActiveProfile(state);
   const targets: ModelSwitchTarget[] = [];
   const seen = new Set<string>();
-  const add = (profile: FloatingProviderProfile, model: string): void => {
-    const clean = sanitizeToken(model);
-    if (!clean) {
+  const add = (profile: ProviderProfile, modelInput: string): void => {
+    const model = sanitizeToken(modelInput);
+    if (!model) {
       return;
     }
-    const key = `${profile.id}::${clean}`;
+    const key = `${profile.id}\u0000${model}`;
     if (seen.has(key)) {
       return;
     }
+    // Only the active profile can be switched to, because switching
+    // profiles silently would change the provider and API key.
+    if (profile.id !== state.activeProfileId) {
+      return;
+    }
     seen.add(key);
+    const label = model;
     targets.push({
       profileId: profile.id,
-      model: clean,
-      label: profile.id === active.id ? clean : `${profile.name} · ${clean}`,
+      profileName: profile.name,
+      model,
+      label,
     });
   };
-  favoriteModels.forEach(model => add(active, model));
-  if (active.model) {
+  const active = getActiveProfile(state);
+  if (active) {
     add(active, active.model);
-  }
-  for (const profile of state.profiles) {
-    if (profile.id === active.id) {
-      continue;
+    for (const model of active.favoriteModels) {
+      add(active, model);
     }
-    if (profile.model) {
-      add(profile, profile.model);
+    for (const model of state.recentModels[active.id] ?? []) {
+      add(active, model);
+    }
+    for (const model of extraModels) {
+      add(active, model);
     }
   }
   return targets;
 }
 
 export function nextModelSwitchTarget(
-  targets: ModelSwitchTarget[],
-  currentProfileId: string,
+  targets: FloatingModelSwitchTarget[],
+  activeProfileId: string,
   currentModel: string,
-): ModelSwitchTarget | null {
+): FloatingModelSwitchTarget | null {
   if (targets.length === 0) {
     return null;
   }
-  const cleanModel = sanitizeToken(currentModel);
+  const current = sanitizeToken(currentModel);
   const index = targets.findIndex(
     target =>
-      target.profileId === currentProfileId && target.model === cleanModel,
+      target.profileId === activeProfileId && target.model === current,
   );
+  if (index === -1) {
+    return targets[0];
+  }
   return targets[(index + 1) % targets.length];
 }
 
-/* -------------------------------------------------------------------------- */
-/* JSON import / export                                                        */
-/* -------------------------------------------------------------------------- */
-
-export interface ExportedProviderProfile
-  extends Omit<FloatingProviderProfile, 'apiKey'> {
-  apiKey?: string;
+export function parseDiscoveredModelsPayload(
+  payload: unknown,
+  kind: 'openai' | 'anthropic' | 'ollama',
+): DiscoveredModelInfo[] {
+  return parseModelList(payload, kind);
 }
 
-export interface ExportedProviderConfig {
-  app: 'bd-floating-assistant';
-  version: 1;
-  exportedAt: string;
-  includesApiKeys: boolean;
-  activeProfileId: string;
-  fallbackProfileId: string | null;
-  profiles: ExportedProviderProfile[];
-}
-
-export function exportProviderConfig(
-  state: FloatingProviderState,
-  includeApiKeys = false,
-): string {
-  const safe = normalizeProviderState(state);
-  const payload: ExportedProviderConfig = {
-    app: 'bd-floating-assistant',
-    version: 1,
-    exportedAt: new Date().toISOString(),
-    includesApiKeys: includeApiKeys,
-    activeProfileId: safe.activeProfileId,
-    fallbackProfileId: safe.fallbackProfileId,
-    profiles: safe.profiles.map(profile => {
-      const { apiKey, ...rest } = profile;
-      return includeApiKeys ? { ...rest, apiKey } : rest;
-    }),
-  };
-  return JSON.stringify(payload, null, 2);
-}
-
-export interface ImportResult {
-  state: FloatingProviderState;
-  importedCount: number;
-  includesApiKeys: boolean;
-}
-
-const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
-function assertPlainObject(value: unknown, label: string): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error(`${label} must be a JSON object.`);
-  }
-  return value as Record<string, unknown>;
-}
-
-function requireString(
-  record: Record<string, unknown>,
-  key: string,
-  label: string,
-): string {
-  const value = record[key];
-  if (typeof value !== 'string') {
-    throw new Error(`${label}.${key} must be a string.`);
-  }
-  return value;
-}
-
-/**
- * Strictly validate an exported provider JSON string. Throws a readable error
- * for malformed JSON or invalid fields. Never accepts unknown key styles.
- */
-export function parseProviderConfig(
-  jsonText: string,
-  baseState?: FloatingProviderState,
-): ImportResult {
-  const text = typeof jsonText === 'string' ? jsonText.trim() : '';
-  if (!text) {
-    throw new Error('Paste the exported JSON first.');
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    throw new Error('That is not valid JSON. Paste the full exported config.');
-  }
-  const root = assertPlainObject(parsed, 'Config');
-  const version = root.version;
-  if (version !== 1) {
-    throw new Error('Unsupported config version. Expected version 1.');
-  }
-  if (!Array.isArray(root.profiles) || root.profiles.length === 0) {
-    throw new Error('Config has no profiles array.');
-  }
-  if (root.profiles.length > 100) {
-    throw new Error('Config has too many profiles (max 100).');
-  }
-  const importedProfiles: FloatingProviderProfile[] = [];
-  let includesApiKeys = false;
-  const seenIds = new Set<string>();
-  root.profiles.forEach((entry, index) => {
-    const label = `profiles[${index}]`;
-    const record = assertPlainObject(entry, label);
-    for (const key of Object.keys(record)) {
-      if (FORBIDDEN_KEYS.has(key)) {
-        throw new Error(`${label} has a forbidden key.`);
-      }
-    }
-    const name = requireString(record, 'name', label);
-    const baseUrl = requireString(record, 'baseUrl', label);
-    const model = requireString(record, 'model', label);
-    if (!sanitizeInline(name)) {
-      throw new Error(`${label}.name cannot be empty.`);
-    }
-    if (!normalizeBaseUrl(baseUrl)) {
-      throw new Error(`${label}.baseUrl must be a valid URL.`);
-    }
-    if (record.protocol !== undefined && record.protocol !== null) {
-      if (
-        record.protocol !== 'openai-compatible' &&
-        record.protocol !== 'anthropic' &&
-        record.protocol !== 'ollama'
-      ) {
-        throw new Error(`${label}.protocol is not supported.`);
-      }
-    }
-    if (record.timeoutMs !== undefined) {
-      if (
-        typeof record.timeoutMs !== 'number' ||
-        !Number.isFinite(record.timeoutMs) ||
-        record.timeoutMs < 1000 ||
-        record.timeoutMs > 600000
-      ) {
-        throw new Error(`${label}.timeoutMs must be a number between 1000 and 600000.`);
-      }
-    }
-    if (record.customHeaders !== undefined) {
-      assertPlainObject(record.customHeaders, `${label}.customHeaders`);
-    }
-    if (record.cachedModels !== undefined && !Array.isArray(record.cachedModels)) {
-      throw new Error(`${label}.cachedModels must be an array.`);
-    }
-    if (record.apiKey !== undefined && typeof record.apiKey !== 'string') {
-      throw new Error(`${label}.apiKey must be a string when present.`);
-    }
-    if (typeof record.apiKey === 'string' && record.apiKey.trim()) {
-      includesApiKeys = true;
-    }
-    let profile = normalizeProfile({
-      ...(record as Partial<FloatingProviderProfile>),
-      model,
-      id: undefined,
-    });
-    if (seenIds.has(profile.id)) {
-      profile = normalizeProfile({ ...profile, id: makeProfileId() });
-    }
-    seenIds.add(profile.id);
-    importedProfiles.push(profile);
-  });
-  const state = normalizeProviderState({
-    profiles: importedProfiles,
-    activeProfileId: importedProfiles[0].id,
-    fallbackProfileId: null,
-  });
-  let merged = state;
-  if (baseState) {
-    // Merge with existing profiles. Existing ids are kept; imported profiles
-    // get fresh ids when they collide, so nothing is overwritten.
-    const existingIds = new Set(baseState.profiles.map(profile => profile.id));
-    const mapped = importedProfiles.map(profile =>
-      existingIds.has(profile.id)
-        ? normalizeProfile({ ...profile, id: makeProfileId() })
-        : profile,
-    );
-    merged = normalizeProviderState({
-      profiles: [...baseState.profiles, ...mapped],
-      activeProfileId: baseState.activeProfileId,
-      fallbackProfileId: baseState.fallbackProfileId,
-    });
-  }
-  return {
-    state: merged,
-    importedCount: importedProfiles.length,
-    includesApiKeys,
-  };
-}
-
-/** Cheap check used by the settings UI to enable/disable the Import button. */
-export function isValidProviderConfig(jsonText: string): boolean {
-  try {
-    parseProviderConfig(jsonText);
-    return true;
-  } catch {
+export function isProfileUsable(profile: ProviderProfile): boolean {
+  if (validateProfile(profile, { allowMissingModel: true })) {
     return false;
   }
-}
-
-export function headersForProfile(
-  profile: FloatingProviderProfile,
-): Record<string, string> {
-  return buildAuthHeaders(profile.protocol, profile.apiKey, profile.customHeaders);
+  const settings = normalizeSettings({
+    protocol: profile.protocol,
+    baseUrl: profile.baseUrl,
+    apiKey: profile.apiKey,
+    model: profile.model || 'placeholder',
+    timeoutMs: profile.timeoutMs || 30_000,
+    customHeaders: profile.customHeaders,
+    favoriteModels: profile.favoriteModels,
+  });
+  return validateSettings(settings) === null;
 }
