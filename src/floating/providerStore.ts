@@ -476,12 +476,46 @@ export function exportProviderConfig(
     includesApiKeys: includeApiKeys,
     activeProfileId: safe.activeProfileId,
     fallbackProfileId: safe.fallbackProfileId,
-    profiles: safe.profiles.map(profile => {
-      const { apiKey, ...rest } = profile;
-      return includeApiKeys ? { ...rest, apiKey } : rest;
-    }),
+    profiles: safe.profiles.map(profile =>
+      exportableProfile(profile, includeApiKeys),
+    ),
   };
   return JSON.stringify(payload, null, 2);
+}
+
+/**
+ * Fields that are allowed in an exported profile. Everything else, including
+ * any custom system prompt / persona field and API keys, is stripped so a
+ * private persona never leaves the phone through a provider config export.
+ */
+const EXPORTABLE_PROFILE_FIELDS = [
+  'id',
+  'name',
+  'presetId',
+  'protocol',
+  'baseUrl',
+  'model',
+  'customHeaders',
+  'reasoningEffort',
+  'timeoutMs',
+  'cachedModels',
+  'lastCheckedAt',
+  'recentModels',
+] as const;
+
+export function exportableProfile(
+  profile: FloatingProviderProfile,
+  includeApiKeys: boolean,
+): ExportedProviderProfile {
+  const source = profile as unknown as Record<string, unknown>;
+  const result: Record<string, unknown> = {};
+  for (const field of EXPORTABLE_PROFILE_FIELDS) {
+    result[field] = source[field];
+  }
+  if (includeApiKeys) {
+    result.apiKey = profile.apiKey;
+  }
+  return result as unknown as ExportedProviderProfile;
 }
 
 export interface ImportResult {
