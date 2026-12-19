@@ -7,6 +7,7 @@ import {
   sanitizeToken,
   type FloatingProtocol,
 } from './providerEndpoint';
+import { normalizeLocalPersona } from './persona';
 import { findProviderByBaseUrl, getProviderPreset } from './providers';
 
 export {
@@ -138,8 +139,7 @@ export function normalizeSettings(
     apiKey: sanitizeToken(raw.apiKey),
     model,
     favoriteModels: normalizeFavoriteModels(raw.favoriteModels),
-    systemPrompt:
-      typeof raw.systemPrompt === 'string' ? raw.systemPrompt.trim() : '',
+    systemPrompt: normalizeLocalPersona(raw.systemPrompt),
     streaming:
       typeof raw.streaming === 'boolean'
         ? raw.streaming

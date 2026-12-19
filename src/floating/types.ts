@@ -18,7 +18,6 @@ export type FloatingAskChunkListener = (chunk: string) => void;
 export type FloatingPlaybackListener = (progress: FloatingPlaybackProgress) => void;
 
 export type FloatingChatRole = 'user' | 'assistant' | 'system';
-
 export interface FloatingChatMessage {
   role: FloatingChatRole;
   content: string;
@@ -39,7 +38,12 @@ export interface FloatingNote {
 }
 
 /** Visual state shown on the floating bubble. */
-export type FloatingBubbleState = 'idle' | 'thinking' | 'speaking';
+export type FloatingBubbleState =
+  | 'idle'
+  | 'thinking'
+  | 'speaking'
+  | 'reading'
+  | 'searching';
 
 export interface FloatingAskContext {
   /** Previous conversation turns, oldest first. Does not include the new prompt. */
@@ -90,4 +94,8 @@ export interface FloatingOverlayStatus {
   audioPermission: boolean;
   overlayRunning: boolean;
   sdkInt: number;
+  /** True when the optional screen reader accessibility service is on. */
+  accessibilityEnabled: boolean;
+  /** True when a private custom bubble image exists on this phone. */
+  customBubbleImage: boolean;
 }

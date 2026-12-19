@@ -20,6 +20,7 @@ export const STORAGE_KEYS = {
   settings: 'bd.floating.settings.v1',
   notes: 'bd.floating.notes.v1',
   history: 'bd.floating.history.v1',
+  screenActions: 'bd.floating.screenActions.v1',
 } as const;
 
 /** Fallback when the native secure store is not available (tests, web). */
@@ -77,6 +78,17 @@ export {
   writeValue as writeStorageValue,
   removeValue as removeStorageValue,
 };
+
+export async function loadScreenActionsEnabled(): Promise<boolean> {
+  const raw = await readValue(STORAGE_KEYS.screenActions);
+  return raw === 'true';
+}
+
+export async function persistScreenActionsEnabled(
+  enabled: boolean,
+): Promise<void> {
+  await writeValue(STORAGE_KEYS.screenActions, enabled ? 'true' : 'false');
+}
 
 export async function loadSettings(): Promise<FloatingSettings> {
   const parsed = parseJson<Partial<FloatingSettings>>(
@@ -264,12 +276,14 @@ export function migrateSettingsToProviderState(
 
 /** Load settings, profiles, notes and history from secure storage into the store. */
 export async function hydrateFloatingStore(): Promise<void> {
-  const [settings, notes, history, storedProviders] = await Promise.all([
-    loadSettings(),
-    loadNotes(),
-    loadHistory(),
-    loadProviderState(),
-  ]);
+  const [settings, notes, history, storedProviders, screenActionsEnabled] =
+    await Promise.all([
+      loadSettings(),
+      loadNotes(),
+      loadHistory(),
+      loadProviderState(),
+      loadScreenActionsEnabled(),
+    ]);
   let providerState = storedProviders;
   if (!providerState) {
     providerState = migrateSettingsToProviderState(settings);
@@ -293,6 +307,7 @@ export async function hydrateFloatingStore(): Promise<void> {
     providerState: syncedState,
     notes,
     messages: history,
+    screenActionsEnabled,
     hydrated: true,
   });
 }

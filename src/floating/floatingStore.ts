@@ -34,6 +34,8 @@ export interface FloatingAssistantState {
   notes: FloatingNote[];
   messages: FloatingConversationMessage[];
   hydrated: boolean;
+  /** Opt-in screen actions. Off by default. */
+  screenActionsEnabled: boolean;
   setThemeMode: (mode: FloatingThemeMode) => void;
   setNativeStatus: (status: FloatingOverlayStatus) => void;
   setStatusMessage: (message: string) => void;
@@ -48,6 +50,7 @@ export interface FloatingAssistantState {
   removeNote: (id: string) => void;
   setMessages: (messages: FloatingConversationMessage[]) => void;
   setHydrated: (hydrated: boolean) => void;
+  setScreenActionsEnabled: (enabled: boolean) => void;
   beginAsk: (prompt: string) => void;
   appendStreamChunk: (text: string) => void;
   completeAsk: (reply: string) => void;
@@ -63,6 +66,8 @@ const INITIAL_STATUS: FloatingOverlayStatus = {
   audioPermission: false,
   overlayRunning: false,
   sdkInt: 0,
+  accessibilityEnabled: false,
+  customBubbleImage: false,
 };
 
 const IDLE_PLAYBACK: FloatingPlaybackProgress = {
@@ -97,7 +102,11 @@ export const useFloatingStore = create<FloatingAssistantState>()(set => ({
   notes: [],
   messages: [],
   hydrated: false,
+  screenActionsEnabled: false,
 
+  setScreenActionsEnabled(screenActionsEnabled) {
+    set({ screenActionsEnabled });
+  },
   setThemeMode(themeMode) {
     set({ themeMode });
   },
