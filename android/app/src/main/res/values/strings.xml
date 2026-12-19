@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">BD Floating Assistant</string>
+    <string name="accessibility_service_label">BD Assistant screen reader (Optional)</string>
+    <string name="accessibility_service_description">Optional. Lets BD Assistant read the current screen as compact text when you tap Read screen, and run safe actions (tap, type text, scroll, back, home, open app) only when you ask and allow them. Password fields are skipped, protected screens are not read, and nothing is stored or sent on its own.</string>
 </resources>
