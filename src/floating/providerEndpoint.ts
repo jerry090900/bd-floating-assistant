@@ -43,7 +43,6 @@ export function sanitizeToken(input: unknown): string {
  * Normalize a Base URL:
  * - trim spaces, invisible characters and newlines
  * - add https:// when the scheme is missing
- * - upgrade http:// to https:// for non-local hosts (HTTPS enforced)
  * - strip trailing slashes and collapse double slashes
  * - strip a pasted /chat/completions, /messages or /models suffix
  * - collapse repeated /v1/v1 to /v1
@@ -60,12 +59,8 @@ export function normalizeBaseUrl(input: string): string {
   if (!match) {
     return url.replace(/\/+$/, '');
   }
-  // Enforce HTTPS for non-local hosts. Cleartext HTTP stays only for local
-  // test servers (localhost, 10.0.2.2, private LAN addresses).
-  const requestedScheme = match[1].toLowerCase();
+  const scheme = match[1].toLowerCase();
   const host = match[2];
-  const scheme =
-    requestedScheme === 'http' && !isLocalHost(host) ? 'https' : requestedScheme;
   const query = match[4] ?? '';
   let path = (match[3] ?? '').replace(/\/{2,}/g, '/').replace(/\/+$/, '');
   path = path.replace(/\/chat\/completions$/i, '');
@@ -82,9 +77,12 @@ export function normalizeBaseUrl(input: string): string {
 /** Re-exported for settings.ts so the URL rules live in one place. */
 export const trimBaseUrl = normalizeBaseUrl;
 
-function isLocalHost(hostInput: string): boolean {
-  // Drop an optional :port suffix; keep IPv6 brackets.
-  const host = hostInput.trim().toLowerCase().replace(/:\d+$/, '');
+export function isLocalBaseUrl(baseUrl: string): boolean {
+  const match = /^https?:\/\/([^/:?#]+)/i.exec(baseUrl.trim());
+  if (!match) {
+    return false;
+  }
+  const host = match[1].toLowerCase();
   if (
     host === 'localhost' ||
     host === '127.0.0.1' ||
@@ -103,14 +101,6 @@ function isLocalHost(hostInput: string): boolean {
     return second >= 16 && second <= 31;
   }
   return false;
-}
-
-export function isLocalBaseUrl(baseUrl: string): boolean {
-  const match = /^https?:\/\/([^/:?#]+)/i.exec(baseUrl.trim());
-  if (!match) {
-    return false;
-  }
-  return isLocalHost(match[1]);
 }
 
 export function isOpenRouterBase(baseUrl: string): boolean {

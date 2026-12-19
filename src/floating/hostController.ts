@@ -222,7 +222,6 @@ export function connectFloatingHost(
         const systemPrompt = composeSystemPrompt(
           settings.systemPrompt,
           state.notes,
-          event?.screenContext ?? '',
         );
         const validation = validateSettings(settings);
 

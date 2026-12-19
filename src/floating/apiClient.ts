@@ -17,23 +17,19 @@ import {
   validateSettings,
   type FloatingSettings,
 } from './settings';
-import { DEFAULT_SYSTEM_PROMPT, normalizeLocalPersona } from './persona';
 import { extractPayloadContent, extractPayloadError } from './sse';
 import type { ChatTransport } from './transport';
 import type { FloatingChatMessage, FloatingNote } from './types';
 
-export { DEFAULT_SYSTEM_PROMPT } from './persona';
+export const DEFAULT_SYSTEM_PROMPT =
+  'You are DeviG, a teasing, playful and flirty Indian demon girl assistant. Speak in English only. Be helpful but keep a light, teasing tone.';
 
-/**
- * Combine the local persona, notes saved via "Remember" and optional screen
- * context into one system prompt. An empty persona uses the neutral default.
- */
+/** Combine the user's persona prompt with notes saved via "Remember". */
 export function composeSystemPrompt(
   persona: string,
   notes: FloatingNote[],
-  screenContext = '',
 ): string {
-  const custom = normalizeLocalPersona(persona);
+  const custom = persona.trim();
   const parts: string[] = [custom || DEFAULT_SYSTEM_PROMPT];
   const noteLines = notes
     .map(note => note.text.replace(/\s+/g, ' ').trim())
@@ -45,10 +41,6 @@ export function composeSystemPrompt(
         .map(line => `- ${line}`)
         .join('\n')}`,
     );
-  }
-  const screen = (screenContext ?? '').trim();
-  if (screen) {
-    parts.push(screen);
   }
   return parts.join('\n\n');
 }
@@ -131,42 +123,6 @@ export function buildAnthropicBody(params: {
     body.system = system;
   }
   return body;
-}
-
-/** Optional fields some OpenAI-compatible servers reject with HTTP 400. */
-const OPTIONAL_REQUEST_FIELDS = ['reasoning_effort', 'max_tokens'] as const;
-
-/** Remove optional fields that a strict server may not support. */
-export function stripOptionalRequestFields(
-  body: Record<string, unknown>,
-): { body: Record<string, unknown>; stripped: string[] } {
-  const next: Record<string, unknown> = { ...body };
-  const stripped: string[] = [];
-  for (const field of OPTIONAL_REQUEST_FIELDS) {
-    if (field in next) {
-      delete next[field];
-      stripped.push(field);
-    }
-  }
-  return { body: next, stripped };
-}
-
-/** True when an error says the server rejected an unsupported field. */
-export function isUnsupportedFieldError(error: unknown): boolean {
-  if (!(error instanceof FloatingApiError)) {
-    return false;
-  }
-  if (error.code === 'aborted' || error.code === 'timeout') {
-    return false;
-  }
-  const isBadRequest = error.code === 'bad_request' || error.status === 400;
-  if (!isBadRequest) {
-    return false;
-  }
-  const detail = `${error.message} ${error.detail ?? ''}`.toLowerCase();
-  return /(unsupported|unknown|unrecognized|unrecognised|unexpected|extra|not allowed|not permitted|invalid)[\s\S]{0,60}(param|parameter|field|argument|property|input)|(param|parameter|field|argument)[\s\S]{0,30}(unsupported|unknown|unrecognized|not supported|not allowed)/.test(
-    detail,
-  );
 }
 
 /**
@@ -283,81 +239,61 @@ export function sendChat(params: SendChatParams): SendChatHandle {
   });
   const body = buildRequestBody(settings, messages, settings.streaming);
   const headers = buildRequestHeaders(settings);
-  let retriedWithoutOptionalFields = false;
 
-  const startAttempt = (attemptBody: Record<string, unknown>): void => {
-    try {
-      transportHandle = params.transport.stream(
-        { url, apiKey: settings.apiKey, body: attemptBody, headers },
-        {
-          onDelta(delta) {
-            if (settled || aborted || !delta) {
-              return;
-            }
-            content += delta;
-            params.onDelta?.(delta);
-          },
-          onDone(finalContent) {
-            if (settled) {
-              return;
-            }
-            const reply = (
-              finalContent && finalContent.trim().length > 0
-                ? finalContent
-                : content
-            ).trim();
-            if (!reply) {
-              fail(
-                new FloatingApiError(
-                  'empty_reply',
-                  'The model returned an empty reply. Try again or check the model name.',
-                ),
-              );
-              return;
-            }
-            succeed(reply);
-          },
-          onError(error) {
-            if (settled) {
-              return;
-            }
-            if (aborted) {
-              fail(new FloatingApiError('aborted', 'Stopped.'));
-              return;
-            }
-            const mapped =
-              error instanceof FloatingApiError
-                ? error
-                : new FloatingApiError('unknown', friendlyErrorMessage(error));
-            // Graceful retry: drop optional fields some strict
-            // OpenAI-compatible servers reject with HTTP 400.
-            if (
-              !retriedWithoutOptionalFields &&
-              settings.protocol !== 'anthropic' &&
-              content.length === 0 &&
-              isUnsupportedFieldError(mapped)
-            ) {
-              const stripped = stripOptionalRequestFields(attemptBody);
-              if (stripped.stripped.length > 0) {
-                retriedWithoutOptionalFields = true;
-                startAttempt(stripped.body);
-                return;
-              }
-            }
-            fail(mapped);
-          },
+  try {
+    transportHandle = params.transport.stream(
+      { url, apiKey: settings.apiKey, body, headers },
+      {
+        onDelta(delta) {
+          if (settled || aborted || !delta) {
+            return;
+          }
+          content += delta;
+          params.onDelta?.(delta);
         },
-      );
-    } catch (error) {
-      fail(
-        error instanceof FloatingApiError
-          ? error
-          : new FloatingApiError('unknown', friendlyErrorMessage(error)),
-      );
-    }
-  };
-
-  startAttempt(body);
+        onDone(finalContent) {
+          if (settled) {
+            return;
+          }
+          const reply = (
+            finalContent && finalContent.trim().length > 0
+              ? finalContent
+              : content
+          ).trim();
+          if (!reply) {
+            fail(
+              new FloatingApiError(
+                'empty_reply',
+                'The model returned an empty reply. Try again or check the model name.',
+              ),
+            );
+            return;
+          }
+          succeed(reply);
+        },
+        onError(error) {
+          if (settled) {
+            return;
+          }
+          if (aborted) {
+            fail(new FloatingApiError('aborted', 'Stopped.'));
+            return;
+          }
+          fail(
+            error instanceof FloatingApiError
+              ? error
+              : new FloatingApiError('unknown', friendlyErrorMessage(error)),
+          );
+        },
+      },
+    );
+  } catch (error) {
+    fail(
+      error instanceof FloatingApiError
+        ? error
+        : new FloatingApiError('unknown', friendlyErrorMessage(error)),
+    );
+  }
 
   return {
     promise,

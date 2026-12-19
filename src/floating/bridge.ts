@@ -47,13 +47,6 @@ export interface FloatingAssistantNativeModule {
   writeSecureValue(key: string, value: string): Promise<boolean>;
   readClipboard(): Promise<string | null>;
   writeClipboard(text: string): Promise<boolean>;
-  openAccessibilitySettings(): void;
-  pickBubbleImage(): Promise<boolean>;
-  resetBubbleImage(): Promise<boolean>;
-  savePersonaBackup(json: string): Promise<boolean>;
-  openPersonaBackup(): Promise<string | null>;
-  setScreenActionsEnabled(enabled: boolean): void;
-  performScreenAction(kind: string, argsJson?: string): void;
 }
 
 export const FLOATING_EVENTS = {
@@ -82,8 +75,6 @@ export const FLOATING_EVENTS = {
 export interface FloatingAskEvent {
   requestId: string;
   prompt: string;
-  /** Optional compressed screen tree attached with the Read screen chip. */
-  screenContext?: string;
 }
 
 export interface FloatingSpeakEvent {
@@ -108,8 +99,6 @@ const FALLBACK_STATUS: FloatingOverlayStatus = {
   audioPermission: false,
   overlayRunning: false,
   sdkInt: 0,
-  accessibilityEnabled: false,
-  customBubbleImage: false,
 };
 
 function getNative(): FloatingAssistantNativeModule | null {
@@ -304,67 +293,6 @@ export const floatingBridge = {
     } catch {
       return false;
     }
-  },
-
-  openAccessibilitySettings(): void {
-    getNative()?.openAccessibilitySettings();
-  },
-
-  async pickBubbleImage(): Promise<boolean> {
-    const native = getNative();
-    if (!native) {
-      return false;
-    }
-    try {
-      return await native.pickBubbleImage();
-    } catch {
-      return false;
-    }
-  },
-
-  async resetBubbleImage(): Promise<boolean> {
-    const native = getNative();
-    if (!native) {
-      return false;
-    }
-    try {
-      return await native.resetBubbleImage();
-    } catch {
-      return false;
-    }
-  },
-
-  async savePersonaBackup(json: string): Promise<boolean> {
-    const native = getNative();
-    if (!native) {
-      return false;
-    }
-    try {
-      return await native.savePersonaBackup(json);
-    } catch {
-      return false;
-    }
-  },
-
-  async openPersonaBackup(): Promise<string | null> {
-    const native = getNative();
-    if (!native) {
-      return null;
-    }
-    try {
-      const value = await native.openPersonaBackup();
-      return typeof value === 'string' ? value : null;
-    } catch {
-      return null;
-    }
-  },
-
-  setScreenActionsEnabled(enabled: boolean): void {
-    getNative()?.setScreenActionsEnabled(enabled);
-  },
-
-  performScreenAction(kind: string, argsJson?: string): void {
-    getNative()?.performScreenAction(kind, argsJson ?? '{}');
   },
 };
 
