@@ -59,8 +59,12 @@ export function normalizeBaseUrl(input: string): string {
   if (!match) {
     return url.replace(/\/+$/, '');
   }
-  const scheme = match[1].toLowerCase();
+  // Enforce HTTPS for non-local hosts. Cleartext HTTP stays only for local
+  // test servers (localhost, 10.0.2.2, private LAN addresses).
+  const requestedScheme = match[1].toLowerCase();
   const host = match[2];
+  const scheme =
+    requestedScheme === 'http' && !isLocalHost(host) ? 'https' : requestedScheme;
   const query = match[4] ?? '';
   let path = (match[3] ?? '').replace(/\/{2,}/g, '/').replace(/\/+$/, '');
   path = path.replace(/\/chat\/completions$/i, '');
@@ -77,12 +81,9 @@ export function normalizeBaseUrl(input: string): string {
 /** Re-exported for settings.ts so the URL rules live in one place. */
 export const trimBaseUrl = normalizeBaseUrl;
 
-export function isLocalBaseUrl(baseUrl: string): boolean {
-  const match = /^https?:\/\/([^/:?#]+)/i.exec(baseUrl.trim());
-  if (!match) {
-    return false;
-  }
-  const host = match[1].toLowerCase();
+function isLocalHost(hostInput: string): boolean {
+  // Drop an optional :port suffix; keep IPv6 brackets.
+  const host = hostInput.trim().toLowerCase().replace(/:\d+$/, '');
   if (
     host === 'localhost' ||
     host === '127.0.0.1' ||
@@ -101,6 +102,14 @@ export function isLocalBaseUrl(baseUrl: string): boolean {
     return second >= 16 && second <= 31;
   }
   return false;
+}
+
+export function isLocalBaseUrl(baseUrl: string): boolean {
+  const match = /^https?:\/\/([^/:?#]+)/i.exec(baseUrl.trim());
+  if (!match) {
+    return false;
+  }
+  return isLocalHost(match[1]);
 }
 
 export function isOpenRouterBase(baseUrl: string): boolean {
