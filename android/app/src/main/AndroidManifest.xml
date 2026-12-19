@@ -45,6 +45,20 @@
         </intent-filter>
       </activity>
 
+      <!-- Optional screen reader. The floating bubble works without it. -->
+      <service
+        android:name=".floating.FloatingAssistantAccessibilityService"
+        android:label="@string/accessibility_service_label"
+        android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+        android:exported="false">
+        <intent-filter>
+          <action android:name="android.accessibilityservice.AccessibilityService" />
+        </intent-filter>
+        <meta-data
+          android:name="android.accessibilityservice"
+          android:resource="@xml/accessibility_service_config" />
+      </service>
+
       <!-- User-initiated overlay foreground service (not exported). -->
       <service
         android:name=".floating.FloatingAssistantService"
