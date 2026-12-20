@@ -54,6 +54,7 @@ export interface FloatingAssistantNativeModule {
   openPersonaBackup(): Promise<string | null>;
   setScreenActionsEnabled(enabled: boolean): void;
   performScreenAction(kind: string, argsJson?: string): void;
+  setWebSearchEnabled(enabled: boolean): void;
 }
 
 export const FLOATING_EVENTS = {
@@ -74,6 +75,7 @@ export const FLOATING_EVENTS = {
   speechProgress: 'FloatingAssistantSpeechProgress',
   speechDone: 'FloatingAssistantSpeechDone',
   speechError: 'FloatingAssistantSpeechError',
+  toggleWebSearch: 'FloatingAssistantToggleWebSearch',
   voiceState: 'FloatingAssistantVoiceState',
   voiceResult: 'FloatingAssistantVoiceResult',
   voiceError: 'FloatingAssistantVoiceError',
@@ -365,6 +367,10 @@ export const floatingBridge = {
 
   performScreenAction(kind: string, argsJson?: string): void {
     getNative()?.performScreenAction(kind, argsJson ?? '{}');
+  },
+
+  setWebSearchEnabled(enabled: boolean): void {
+    getNative()?.setWebSearchEnabled(enabled);
   },
 };
 

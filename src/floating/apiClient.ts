@@ -410,6 +410,9 @@ export async function testConnection(
   }
   const url = buildChatCompletionsUrl(settings.baseUrl, settings.protocol);
   const headers = buildRequestHeaders(settings);
+  // Reasoning models spend the first tokens on hidden reasoning. Give them
+  // room for both the reasoning and the visible "OK" so the probe passes.
+  const probeMaxTokens = 64;
   const body: Record<string, unknown> =
     settings.protocol === 'anthropic'
       ? buildAnthropicBody({
@@ -418,14 +421,14 @@ export async function testConnection(
             { role: 'user', content: 'Reply with the single word OK.' },
           ],
           stream: false,
-          maxTokens: 1,
+          maxTokens: probeMaxTokens,
           systemOverride: 'Reply with OK.',
         })
       : buildRequestBody(
           settings,
           [{ role: 'user', content: 'Reply with the single word OK.' }],
           false,
-          { maxTokens: 1 },
+          { maxTokens: probeMaxTokens },
         );
   let response: Response;
   const controller =
@@ -501,14 +504,55 @@ export async function testConnection(
       ? extractAnthropicText(payload)
       : extractPayloadContent(payload)
   ).trim();
-  if (!content) {
-    throw new FloatingApiError(
-      'empty_reply',
-      'Connected, but the model returned an empty reply. Check the model name.',
-      { url },
-    );
+  if (content) {
+    return content.slice(0, 80);
   }
-  return content.slice(0, 80);
+  // Reasoning models can answer with reasoning_content and no content, or hit
+  // the token limit while thinking. A real HTTP 200 with a normal finish is a
+  // working connection, so do not report it as a failure.
+  const reasoning = extractProbeReasoning(payload);
+  if (reasoning.usedReasoning || reasoning.finishReason === 'length') {
+    return reasoning.usedReasoning ? 'Reasoning model replied (hidden reasoning)' : 'Reply hit the token limit';
+  }
+  throw new FloatingApiError(
+    'empty_reply',
+    'Connected, but the model returned an empty reply. Check the model name.',
+    { url },
+  );
+}
+
+export interface ProbeReasoningInfo {
+  usedReasoning: boolean;
+  finishReason: string;
+}
+
+/** Detect reasoning text or a length stop in a non-streaming chat reply. */
+export function extractProbeReasoning(payload: unknown): ProbeReasoningInfo {
+  const empty: ProbeReasoningInfo = { usedReasoning: false, finishReason: '' };
+  if (!payload || typeof payload !== 'object') {
+    return empty;
+  }
+  const choices = (payload as { choices?: unknown }).choices;
+  if (!Array.isArray(choices) || choices.length === 0) {
+    return empty;
+  }
+  const first = choices[0] as Record<string, unknown> | null;
+  if (!first || typeof first !== 'object') {
+    return empty;
+  }
+  const message = (first.message ?? {}) as Record<string, unknown>;
+  const candidates = [
+    message.reasoning_content,
+    message.reasoning,
+    (message as { analysis?: unknown }).analysis,
+    first.reasoning_content,
+  ];
+  const usedReasoning = candidates.some(
+    value => typeof value === 'string' && value.trim().length > 0,
+  );
+  const finishReason =
+    typeof first.finish_reason === 'string' ? first.finish_reason : '';
+  return { usedReasoning, finishReason };
 }
 
 /** Ensure a URL is safe to show: never include a key query parameter. */

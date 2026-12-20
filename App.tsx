@@ -5,6 +5,7 @@ import {
   ScrollView,
   StatusBar,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -21,6 +22,12 @@ import {
   type ConnectionBanner,
 } from './src/floating/ProviderPanel';
 import { persistHistory, persistNotes } from './src/floating/storage';
+import {
+  DEFAULT_WEB_SEARCH_PREFS,
+  loadWebSearchPrefs,
+  persistWebSearchPrefs,
+  type WebSearchPrefs,
+} from './src/floating/webSearchPrefs';
 import {
   FLOATING_RADIUS,
   FLOATING_SPACING,
@@ -139,6 +146,9 @@ function ControlScreen(): React.JSX.Element {
   const colors = getFloatingColors(themeMode);
 
   const [noteInput, setNoteInput] = useState('');
+  const [webSearch, setWebSearch] = useState<WebSearchPrefs>(
+    DEFAULT_WEB_SEARCH_PREFS,
+  );
   const [banner, setBanner] = useState<ConnectionBanner>({
     title: 'API key needed',
     body: 'Pick a provider profile, paste your API key, and save. Models load automatically.',
@@ -151,9 +161,15 @@ function ControlScreen(): React.JSX.Element {
     return status;
   }, [setNativeStatus]);
 
+  // Keep the status-bar padding even when the safe-area provider reports 0.
+  const topInset = Math.max(insets.top, StatusBar.currentHeight ?? 0);
+
   useEffect(() => {
     const host = connectFloatingHost();
     refreshStatus();
+    loadWebSearchPrefs()
+      .then(prefs => setWebSearch(prefs))
+      .catch(() => undefined);
     const appStateSubscription = AppState.addEventListener(
       'change',
       nextState => {
@@ -305,6 +321,19 @@ function ControlScreen(): React.JSX.Element {
     await persistNotes(useFloatingStore.getState().notes);
   }, []);
 
+  const updateWebSearch = useCallback(async (next: WebSearchPrefs) => {
+    setWebSearch(next);
+    await persistWebSearchPrefs(next);
+    if (isFloatingNativeAvailable()) {
+      floatingBridge.setWebSearchEnabled(next.enabled);
+    }
+    setStatusMessage(
+      next.enabled
+        ? `Web search on. Reads up to ${next.maxPages} page(s) per question.`
+        : 'Web search off.',
+    );
+  }, [setStatusMessage]);
+
   const handleNewChat = useCallback(async () => {
     useFloatingStore.getState().clearMessages();
     await persistHistory([]);
@@ -336,7 +365,7 @@ function ControlScreen(): React.JSX.Element {
         contentContainerStyle={[
           styles.content,
           {
-            paddingTop: insets.top + FLOATING_SPACING.md,
+            paddingTop: topInset + FLOATING_SPACING.md,
             paddingBottom: insets.bottom + FLOATING_SPACING.lg * 2,
           },
         ]}>
@@ -436,6 +465,81 @@ function ControlScreen(): React.JSX.Element {
             onBannerChange={setBanner}
             onStatusMessage={setStatusMessage}
           />
+        </View>
+
+        <View
+          style={[
+            styles.card,
+            { backgroundColor: colors.surface, borderColor: colors.border },
+          ]}>
+          <Text style={[styles.cardTitle, { color: colors.text }]}>
+            Web search
+          </Text>
+          <Text style={[styles.caption, { color: colors.textMuted }]}>
+            Default for new questions. Off keeps normal chats fast. On makes BD
+            Assistant search DuckDuckGo and read 1-2 pages, then cite them as
+            [1], [2]. You can also toggle it in the floating card.
+          </Text>
+          <View style={styles.permissionRow}>
+            <View style={styles.permissionText}>
+              <Text style={[styles.rowTitle, { color: colors.text }]}>
+                Web search
+              </Text>
+              <Text style={[styles.caption, { color: colors.textMuted }]}>
+                {webSearch.enabled ? 'On' : 'Off'} · keyless DuckDuckGo
+              </Text>
+            </View>
+            <Switch
+              testID="web-search-switch"
+              accessibilityLabel="Web search"
+              value={webSearch.enabled}
+              onValueChange={enabled => {
+                updateWebSearch({ ...webSearch, enabled }).catch(() => undefined);
+              }}
+              trackColor={{ false: colors.border, true: colors.primary }}
+              thumbColor={webSearch.enabled ? colors.onPrimary : colors.surfaceLight}
+            />
+          </View>
+          <Text style={[styles.caption, { color: colors.textSecondary }]}>
+            Pages to read per question
+          </Text>
+          <View style={styles.themeRow}>
+            {[0, 1, 2].map(pages => (
+              <Pressable
+                key={pages}
+                testID={`web-search-pages-${pages}`}
+                accessibilityRole="button"
+                accessibilityState={{ selected: webSearch.maxPages === pages }}
+                onPress={() => {
+                  updateWebSearch({ ...webSearch, maxPages: pages }).catch(
+                    () => undefined,
+                  );
+                }}
+                style={[
+                  styles.themeOption,
+                  {
+                    backgroundColor:
+                      webSearch.maxPages === pages
+                        ? colors.primary
+                        : colors.surfaceLight,
+                    borderColor: colors.border,
+                  },
+                ]}>
+                <Text
+                  style={[
+                    styles.themeOptionText,
+                    {
+                      color:
+                        webSearch.maxPages === pages
+                          ? colors.onPrimary
+                          : colors.text,
+                    },
+                  ]}>
+                  {pages === 0 ? 'Links only' : `${pages} page${pages === 1 ? '' : 's'}`}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
         </View>
 
         <View
