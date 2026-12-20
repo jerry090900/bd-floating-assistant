@@ -52,6 +52,7 @@ class OverlayAssistantCardView(
     fun onOpenApp()
     fun onOpenLink(url: String)
     fun onReadScreen()
+    fun onToggleWebSearch()
     fun onScreenActionConfirmed()
     fun onScreenActionCancelled()
     fun onCollapse()
@@ -65,8 +66,6 @@ class OverlayAssistantCardView(
   private val characterStateView: TextView
   private val characterCaptionView: TextView
   private val titleView: TextView
-  private val collapseButton: TextView
-  private val closeButton: TextView
   private val statusView: TextView
   private val scrollView: ScrollView
   private val replyView: TextView
@@ -78,6 +77,7 @@ class OverlayAssistantCardView(
   private val openAppButton: TextView
   private val micButton: TextView
   private val modelButton: TextView
+  private val webSearchButton: TextView
   private val confirmRow: LinearLayout
   private val confirmText: TextView
   private val chipButtons = ArrayList<TextView>()
@@ -126,11 +126,8 @@ class OverlayAssistantCardView(
       maxLines = 1
     }
     titleRow.addView(titleView, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-
-    collapseButton = makeIconButton("–", "Collapse assistant") { callbacks.onCollapse() }
-    closeButton = makeIconButton("×", "Close floating assistant") { callbacks.onClose() }
-    titleRow.addView(collapseButton, LayoutParams(dp(44), dp(44)))
-    titleRow.addView(closeButton, LayoutParams(dp(44), dp(44)))
+    // No × / – buttons: tap outside the card collapses it, and the red
+    // drag-to-Stop target or the notification Stop button ends the session.
     infoColumn.addView(
       titleRow,
       LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
@@ -218,9 +215,12 @@ class OverlayAssistantCardView(
       replyView,
       FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
     )
+    // A taller, readable chat viewport, clamped so the card always fits.
+    val screenHeight = resources.displayMetrics.heightPixels
+    val replyHeight = (screenHeight * 0.34f).toInt().coerceIn(dp(200), dp(360))
     addView(
       scrollView,
-      LayoutParams(LayoutParams.MATCH_PARENT, dp(148)).apply { topMargin = dp(8) },
+      LayoutParams(LayoutParams.MATCH_PARENT, replyHeight).apply { topMargin = dp(8) },
     )
 
     // Prompt input + Send/Stop.
@@ -315,6 +315,10 @@ class OverlayAssistantCardView(
     addChip(makeChipButton("Share", "Share reply") { callbacks.onShareReply() })
     addChip(makeChipButton("Paste", "Use clipboard as question") { callbacks.onPasteClipboard() })
     addChip(makeChipButton("Read screen", "Read the current screen as text") { callbacks.onReadScreen() })
+    webSearchButton = makeChipButton("Web: off", "Toggle web search for the next answer") {
+      callbacks.onToggleWebSearch()
+    }
+    addChip(webSearchButton)
     addChip(makeChipButton("New", "New chat") { callbacks.onNewChat() })
     micButton = makeChipButton("Mic", "Voice input") { callbacks.onVoiceToggle() }
     addChip(micButton)
@@ -444,8 +448,6 @@ class OverlayAssistantCardView(
     titleView.setTextColor(palette.text)
     characterStateView.setTextColor(characterStateColor())
     characterCaptionView.setTextColor(palette.textMuted)
-    collapseButton.setTextColor(palette.textSecondary)
-    closeButton.setTextColor(palette.textSecondary)
     statusView.setTextColor(if (statusIsError) palette.error else palette.textSecondary)
     confirmText.setTextColor(palette.text)
     replyView.setTextColor(palette.text)
@@ -534,6 +536,25 @@ class OverlayAssistantCardView(
     micButton.text = if (value) "Stop mic" else "Mic"
     micButton.contentDescription = if (value) "Stop voice input" else "Voice input"
     micButton.setTextColor(if (value) palette.error else palette.text)
+  }
+
+  /** Show the web search state on the chip: `Web: on` / `Web: off`. */
+  fun setWebSearchEnabled(enabled: Boolean) {
+    webSearchButton.text = if (enabled) "Web: on" else "Web: off"
+    webSearchButton.contentDescription = if (enabled) {
+      "Web search is on. Tap to turn it off."
+    } else {
+      "Web search is off. Tap to turn it on."
+    }
+    webSearchButton.setBackground(
+      rounded(
+        dp(12),
+        if (enabled) palette.primary else palette.surfaceLight,
+        if (enabled) palette.primary else palette.border,
+        if (enabled) 0 else dp(1),
+      ),
+    )
+    webSearchButton.setTextColor(if (enabled) palette.onPrimary else palette.text)
   }
 
   fun setModelLabel(label: String) {

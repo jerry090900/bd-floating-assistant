@@ -13,6 +13,7 @@ internal object FloatingAssistantEvents {
   const val PASTE = "FloatingAssistantPaste"
   const val CYCLE_MODEL = "FloatingAssistantCycleModel"
   const val REMEMBER = "FloatingAssistantRemember"
+  const val TOGGLE_WEB_SEARCH = "FloatingAssistantToggleWebSearch"
 
   // Network client -> JS transport
   const val STREAM_CHUNK = "FloatingAssistantStreamChunk"

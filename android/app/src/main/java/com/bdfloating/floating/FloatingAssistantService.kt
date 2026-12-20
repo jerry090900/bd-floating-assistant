@@ -26,6 +26,7 @@ import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -70,6 +71,7 @@ class FloatingAssistantService :
 
     const val PREFS_NAME = "bd_floating_assistant_prefs"
     const val KEY_SCREEN_ACTIONS = "screen_actions_enabled"
+    const val KEY_WEB_SEARCH = "web_search_enabled"
 
     @Volatile
     var instance: FloatingAssistantService? = null
@@ -772,6 +774,7 @@ class FloatingAssistantService :
       WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
       WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
         WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+        WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
         WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
       PixelFormat.TRANSLUCENT,
     ).apply {
@@ -826,14 +829,27 @@ class FloatingAssistantService :
     val view = cardView ?: OverlayAssistantCardView(this, palette, this).also {
       cardView = it
     }
+    webSearchEnabled = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getBoolean(KEY_WEB_SEARCH, webSearchEnabled)
     view.applyPalette(palette)
     view.setModelLabel(modelLabel)
+    view.setWebSearchEnabled(webSearchEnabled)
     view.setGenerating(isGenerating)
     view.setListening(voiceListening)
     view.setCharacterState(characterState)
     view.setStatus("", false)
     view.setReplyText(buildTranscriptText())
     view.updatePlayback(0.0, 0.0, false)
+    // Tap anywhere outside the card to collapse it back into the bubble.
+    // The card window is removed at once, so touches reach the app below.
+    view.setOnTouchListener { _, event ->
+      if (event.action == MotionEvent.ACTION_OUTSIDE) {
+        hideCardWindow()
+        true
+      } else {
+        false
+      }
+    }
 
     val params = cardLayoutParams(screenBounds())
     try {
@@ -1346,12 +1362,18 @@ class FloatingAssistantService :
   }
 
   fun setBubbleState(state: String) {
-    val clean = if (state == "thinking" || state == "speaking") state else "idle"
+    val clean = when (state) {
+      "thinking", "speaking", "searching" -> state
+      else -> "idle"
+    }
     setBubbleStateInternal(clean)
   }
 
   private fun setBubbleStateInternal(state: String) {
-    val clean = if (state == "thinking" || state == "speaking") state else "idle"
+    val clean = when (state) {
+      "thinking", "speaking", "searching" -> state
+      else -> "idle"
+    }
     val changed = bubbleView?.statusState != clean
     bubbleView?.statusState = clean
     setCharacterStateInternal(clean)
@@ -1378,6 +1400,40 @@ class FloatingAssistantService :
 
   fun showStatusFromHost(message: String, isError: Boolean) {
     cardView?.setStatus(message, isError)
+  }
+
+  /** Web search state, flipped by the card chip or set by the host app. */
+  private var webSearchEnabled = false
+
+  override fun onToggleWebSearch() {
+    webSearchEnabled = !webSearchEnabled
+    persistWebSearchEnabled(webSearchEnabled)
+    cardView?.setWebSearchEnabled(webSearchEnabled)
+    cardView?.setStatus(
+      if (webSearchEnabled) {
+        "Web search on. The next answer can cite [1], [2]."
+      } else {
+        "Web search off."
+      },
+      false,
+    )
+    emitEvent(
+      FloatingAssistantEvents.TOGGLE_WEB_SEARCH,
+      Arguments.createMap().apply { putBoolean("enabled", webSearchEnabled) },
+    )
+  }
+
+  fun setWebSearchEnabledFromHost(enabled: Boolean) {
+    webSearchEnabled = enabled
+    persistWebSearchEnabled(enabled)
+    cardView?.setWebSearchEnabled(enabled)
+  }
+
+  private fun persistWebSearchEnabled(enabled: Boolean) {
+    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putBoolean(KEY_WEB_SEARCH, enabled)
+      .apply()
   }
 
   // ---------------------------------------------------------------------------
