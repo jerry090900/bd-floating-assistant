@@ -10,6 +10,7 @@ import {
 import { floatingBridge, isFloatingNativeAvailable } from './bridge';
 import { FloatingApiError, friendlyErrorMessage } from './errors';
 import { ModelPickerModal } from './ModelPickerModal';
+import { mergePickerModels } from './modelFilter';
 import { buildPersonaBackup, parsePersonaBackup } from './persona';
 import { useFloatingStore } from './floatingStore';
 import {
@@ -183,6 +184,10 @@ export function ProviderPanel({
   const [personaMessage, setPersonaMessage] = useState('');
   const [personaError, setPersonaError] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
+  // Raw persona text while typing. Never trimmed per keystroke, so the
+  // space bar works. It is trimmed only when it is saved.
+  const [personaDraft, setPersonaDraft] = useState(storeSettings.systemPrompt);
+  const personaFocusedRef = useRef(false);
 
   const draftRef = useRef(draft);
   draftRef.current = draft;
@@ -221,6 +226,23 @@ export function ProviderPanel({
     setTestKeyOk(null);
     setErrorDetails('');
   }, [activeId, hydrated]);
+
+  // Keep the persona box in sync with the store when the user is not typing.
+  useEffect(() => {
+    if (!personaFocusedRef.current) {
+      setPersonaDraft(storeSettings.systemPrompt);
+    }
+  }, [storeSettings.systemPrompt, activeId]);
+
+  const savePersona = useCallback(async (raw: string): Promise<void> => {
+    const next = normalizeSettings({
+      ...useFloatingStore.getState().settings,
+      systemPrompt: raw,
+    });
+    setSettings(next);
+    setPersonaDraft(next.systemPrompt);
+    await persistSettings(next);
+  }, [setSettings]);
 
   const patchDraft = useCallback(
     (patch: Partial<FloatingProviderProfile>): void => {
@@ -510,6 +532,7 @@ export function ProviderPanel({
         systemPrompt: persona,
       });
       setSettings(next);
+      setPersonaDraft(next.systemPrompt);
       await persistSettings(next);
       setPersonaError(false);
       setPersonaMessage(
@@ -1056,12 +1079,48 @@ export function ProviderPanel({
     }
   }, [importText, setProviderState, syncRuntimeSettings]);
 
+  // Show every model the app already knows about, so the list is never empty
+  // before "Refresh models" is tapped.
   const pickerModels = useMemo(() => {
-    if (activeProfile.cachedModels.length > 0) {
-      return activeProfile.cachedModels;
-    }
-    return fallbackModelInfos(draft.presetId);
-  }, [activeProfile.cachedModels, draft.presetId]);
+    const cached = providerState.profiles.flatMap(profile => profile.cachedModels);
+    return mergePickerModels(
+      [...activeProfile.cachedModels, ...cached],
+      fallbackModelInfos(draft.presetId),
+    );
+  }, [activeProfile.cachedModels, draft.presetId, providerState.profiles]);
+
+  const handleToggleFavorite = useCallback(
+    async (modelId: string): Promise<void> => {
+      const clean = normalizeModel(modelId);
+      if (!clean) {
+        return;
+      }
+      const current = useFloatingStore.getState().settings.favoriteModels;
+      if (
+        !current.includes(clean) &&
+        current.length >= MAX_FAVORITE_MODELS
+      ) {
+        setFormMessageError(true);
+        setFormMessage(
+          `You can save up to ${MAX_FAVORITE_MODELS} favorite models. Remove one first.`,
+        );
+        return;
+      }
+      const next = toggleFavoriteModel(
+        useFloatingStore.getState().settings,
+        clean,
+      );
+      setSettings(next);
+      await persistSettings(next);
+      setFormMessageError(false);
+      setFormMessage(
+        next.favoriteModels.includes(clean)
+          ? `Saved ${clean} to favorites.`
+          : `Removed ${clean} from favorites.`,
+      );
+    },
+    [setSettings],
+  );
 
 
   const modelsLoading = modelsState.status === 'loading';
@@ -1728,14 +1787,17 @@ export function ProviderPanel({
       <InputField
         testID="settings-persona"
         label="Custom system prompt / persona (optional)"
-        value={storeSettings.systemPrompt}
+        value={personaDraft}
         onChangeText={text => {
-          const next = normalizeSettings({
-            ...useFloatingStore.getState().settings,
-            systemPrompt: text,
-          });
-          setSettings(next);
-          persistSettings(next).catch(() => undefined);
+          // Keep every character, including spaces, while typing.
+          setPersonaDraft(text);
+        }}
+        onFocus={() => {
+          personaFocusedRef.current = true;
+        }}
+        onBlur={() => {
+          personaFocusedRef.current = false;
+          savePersona(personaDraft).catch(() => undefined);
         }}
         placeholder="Leave empty to use the neutral BD Assistant default."
         multiline
@@ -1907,6 +1969,9 @@ export function ProviderPanel({
           activeProfile.cachedModels.length === 0 && pickerModels.length > 0
         }
         onSelect={handleSelectModel}
+        onToggleFavorite={favorite => {
+          handleToggleFavorite(favorite).catch(() => undefined);
+        }}
         colors={colors}
       />
     </View>

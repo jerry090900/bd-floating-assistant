@@ -4,11 +4,10 @@ import {
   formatContextLength,
   type DiscoveredModelInfo,
 } from './providerEndpoint';
+import { filterModels, isFreeModel, type ModelFilter } from './modelFilter';
 import { Chip } from './ProviderUi';
 import { panelStyles as styles } from './ProviderPanelStyles';
 import type { FloatingThemeColors } from './tokens';
-
-type ModelFilter = 'all' | 'free' | 'favorites' | 'recent';
 
 export interface ModelPickerModalProps {
   visible: boolean;
@@ -18,9 +17,18 @@ export interface ModelPickerModalProps {
   selectedModel: string;
   usingFallbackHints: boolean;
   onSelect: (modelId: string) => void;
+  /** Save or remove a favorite. Persisted by the caller. */
+  onToggleFavorite?: (modelId: string) => void;
   onClose: () => void;
   colors: FloatingThemeColors;
 }
+
+const FILTERS: Array<[ModelFilter, string]> = [
+  ['all', 'All'],
+  ['free', 'Free'],
+  ['favorites', 'Favorites'],
+  ['recent', 'Recent'],
+];
 
 export function ModelPickerModal({
   visible,
@@ -30,33 +38,30 @@ export function ModelPickerModal({
   selectedModel,
   usingFallbackHints,
   onSelect,
+  onToggleFavorite,
   onClose,
   colors,
 }: ModelPickerModalProps): React.JSX.Element {
   const [search, setSearch] = useState('');
   const [modelFilter, setModelFilter] = useState<ModelFilter>('all');
 
-  const filteredModels = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    return models.filter(model => {
-      if (modelFilter === 'free' && model.free !== true) {
-        return false;
-      }
-      if (modelFilter === 'favorites' && !favorites.includes(model.id)) {
-        return false;
-      }
-      if (modelFilter === 'recent' && !recent.includes(model.id)) {
-        return false;
-      }
-      if (!query) {
-        return true;
-      }
-      return (
-        model.id.toLowerCase().includes(query) ||
-        (model.label ?? '').toLowerCase().includes(query)
-      );
-    });
-  }, [favorites, modelFilter, models, recent, search]);
+  const filteredModels = useMemo(
+    () => filterModels(models, { filter: modelFilter, query: search, favorites, recent }),
+    [favorites, modelFilter, models, recent, search],
+  );
+  const freeCount = useMemo(
+    () => models.filter(model => isFreeModel(model)).length,
+    [models],
+  );
+
+  const emptyMessage =
+    modelFilter === 'favorites'
+      ? 'No favorites yet. Tap "Favorite" on a model row to save it.'
+      : modelFilter === 'free'
+        ? 'No free models in this list. Some providers do not mark free models.'
+        : modelFilter === 'recent'
+          ? 'No recent models yet. Pick a model to add it here.'
+          : 'No models match. Close this list and type the Model ID by hand.';
 
   return (
     <Modal
@@ -92,18 +97,17 @@ export function ModelPickerModal({
             ]}
           />
           <View style={styles.chipWrap}>
-            {(
-              [
-                ['all', 'All'],
-                ['free', 'Free'],
-                ['favorites', 'Favorites'],
-                ['recent', 'Recent'],
-              ] as Array<[ModelFilter, string]>
-            ).map(([filter, label]) => (
+            {FILTERS.map(([filter, label]) => (
               <Chip
                 key={filter}
                 testID={`model-filter-${filter}`}
-                label={label}
+                label={
+                  filter === 'free'
+                    ? `Free (${freeCount})`
+                    : filter === 'favorites'
+                      ? `Favorites (${favorites.length})`
+                      : label
+                }
                 selected={modelFilter === filter}
                 onPress={() => setModelFilter(filter)}
                 colors={colors}
@@ -122,11 +126,12 @@ export function ModelPickerModal({
             keyboardShouldPersistTaps="handled">
             {filteredModels.length === 0 ? (
               <Text style={[styles.caption, { color: colors.textMuted }]}>
-                No models match. Close this list and type the Model ID by hand.
+                {emptyMessage}
               </Text>
             ) : (
               filteredModels.slice(0, 400).map(model => {
                 const selected = selectedModel === model.id;
+                const favorite = favorites.includes(model.id);
                 return (
                   <Pressable
                     key={model.id}
@@ -160,7 +165,7 @@ export function ModelPickerModal({
                       {selected ? (
                         <BadgeInline label="SELECTED" colors={colors} />
                       ) : null}
-                      {model.free === true ? (
+                      {isFreeModel(model) ? (
                         <BadgeInline label="FREE" colors={colors} />
                       ) : null}
                       {model.vision === true ? (
@@ -171,6 +176,40 @@ export function ModelPickerModal({
                           label={`${formatContextLength(model.contextLength)} ctx`}
                           colors={colors}
                         />
+                      ) : null}
+                      {onToggleFavorite ? (
+                        <Pressable
+                          testID={`favorite-model-${model.id}`}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: favorite }}
+                          accessibilityLabel={
+                            favorite
+                              ? `Remove ${model.id} from favorites`
+                              : `Save ${model.id} to favorites`
+                          }
+                          hitSlop={8}
+                          onPress={() => onToggleFavorite(model.id)}
+                          style={[
+                            styles.badge,
+                            {
+                              backgroundColor: favorite
+                                ? colors.primary
+                                : colors.surfaceLight,
+                              borderColor: colors.border,
+                            },
+                          ]}>
+                          <Text
+                            style={[
+                              styles.badgeText,
+                              {
+                                color: favorite
+                                  ? colors.onPrimary
+                                  : colors.textSecondary,
+                              },
+                            ]}>
+                            {favorite ? '★ Saved' : '☆ Favorite'}
+                          </Text>
+                        </Pressable>
                       ) : null}
                     </View>
                   </Pressable>

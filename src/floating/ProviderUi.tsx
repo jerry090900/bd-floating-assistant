@@ -116,6 +116,8 @@ export function InputField({
   multiline,
   keyboardType,
   testID,
+  onFocus,
+  onBlur,
 }: {
   label: string;
   value: string;
@@ -126,6 +128,8 @@ export function InputField({
   multiline?: boolean;
   keyboardType?: 'default' | 'url' | 'numeric';
   testID?: string;
+  onFocus?: () => void;
+  onBlur?: () => void;
 }): React.JSX.Element {
   return (
     <View style={panelStyles.field}>
@@ -136,6 +140,8 @@ export function InputField({
         testID={testID}
         value={value}
         onChangeText={onChangeText}
+        onFocus={onFocus}
+        onBlur={onBlur}
         placeholder={placeholder}
         placeholderTextColor={colors.textMuted}
         selectionColor={colors.primary}
