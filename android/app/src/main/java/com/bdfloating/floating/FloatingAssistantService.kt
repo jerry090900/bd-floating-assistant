@@ -21,6 +21,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Gravity
@@ -35,6 +36,7 @@ import com.bdfloating.R
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.WritableMap
 import java.util.UUID
+import org.json.JSONObject
 import kotlin.math.roundToInt
 
 /**
@@ -64,6 +66,10 @@ class FloatingAssistantService :
 
     private const val CHANNEL_ID = "bd_floating_assistant"
     private const val NOTIFICATION_ID = 4201
+    private const val NOTIFY_THROTTLE_MS = 400L
+
+    const val PREFS_NAME = "bd_floating_assistant_prefs"
+    const val KEY_SCREEN_ACTIONS = "screen_actions_enabled"
 
     @Volatile
     var instance: FloatingAssistantService? = null
@@ -111,7 +117,12 @@ class FloatingAssistantService :
   private var activeRequestId = ""
   private var isGenerating = false
   private var modelLabel = "Model"
-  private var characterState = FloatingAssistantDeviG.STATE_IDLE
+  private var characterState = FloatingAssistantAvatar.STATE_IDLE
+  private var screenContext = ""
+  private var pendingActionKind = ""
+  private var pendingActionArgs = ""
+  private val notifyThrottle = UpdateThrottle(0L, 0L, NOTIFY_THROTTLE_MS)
+  private val notifyRunnable = Runnable { postNotificationNow() }
 
   // System TTS and voice input (created lazily on first use).
   private var tts: FloatingAssistantTts? = null
@@ -184,6 +195,7 @@ class FloatingAssistantService :
     tts?.shutdown()
     tts = null
     removeAllOverlayViews()
+    bubbleView?.releaseAvatar()
     mainHandler.removeCallbacksAndMessages(null)
     super.onDestroy()
   }
@@ -274,15 +286,24 @@ class FloatingAssistantService :
     }
   }
 
-  private fun buildNotification(): Notification {
-    val statusText = when {
-      isGenerating -> "Generating a reply…"
-      bubbleView?.statusState == "speaking" -> "Speaking…"
-      else -> "Bubble is active. Tap to open."
+  /** Clean plain-text body for the notification (Markdown is stripped). */
+  private fun notificationStatusText(): String = when {
+    isGenerating -> "Thinking…"
+    bubbleView?.statusState == "speaking" -> {
+      val preview = FloatingNotifyText.replyPreview(lastReplyText)
+      if (preview.isEmpty()) "Speaking…" else preview
     }
+    bubbleView?.statusState == "thinking" -> "Thinking…"
+    bubbleView?.statusState == "reading" -> "Reading screen…"
+    lastReplyText.isNotEmpty() -> FloatingNotifyText.replyPreview(lastReplyText)
+    else -> "Ready. Tap to open."
+  }
+
+  private fun buildNotification(): Notification {
+    val statusText = notificationStatusText()
     val builder = NotificationCompat.Builder(this, CHANNEL_ID)
       .setSmallIcon(R.drawable.ic_floating_notification)
-      .setContentTitle("DeviG")
+      .setContentTitle(FloatingNotifyText.title(null, "BD Assistant"))
       .setContentText(statusText)
       .setPriority(NotificationCompat.PRIORITY_LOW)
       .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -334,10 +355,26 @@ class FloatingAssistantService :
     )
   }
 
+  /** Post at most one notification per ~400 ms and skip unchanged content. */
   private fun updateNotification() {
     if (!foregroundStarted) {
       return
     }
+    val now = SystemClock.elapsedRealtime()
+    val wait = notifyThrottle.waitFor(notificationStatusText(), now) ?: return
+    mainHandler.removeCallbacks(notifyRunnable)
+    if (wait <= 0L) {
+      postNotificationNow()
+    } else {
+      mainHandler.postDelayed(notifyRunnable, wait)
+    }
+  }
+
+  private fun postNotificationNow() {
+    if (!foregroundStarted) {
+      return
+    }
+    notifyThrottle.posted(notificationStatusText(), SystemClock.elapsedRealtime())
     runCatching {
       val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
       manager.notify(NOTIFICATION_ID, buildNotification())
@@ -772,12 +809,12 @@ class FloatingAssistantService :
   private fun buildTranscriptText(): String {
     val parts = ArrayList<String>()
     exchanges.forEach { exchange ->
-      parts.add("You: ${exchange.prompt}\n\nDeviG: ${exchange.reply}")
+      parts.add("You: ${exchange.prompt}\n\nBD Assistant: ${exchange.reply}")
     }
     val pending = pendingPrompt
     if (pending != null) {
       val reply = if (liveReply.isEmpty()) "Thinking…" else liveReply
-      parts.add("You: $pending\n\nDeviG: $reply")
+      parts.add("You: $pending\n\nBD Assistant: $reply")
     }
     return if (parts.isEmpty()) OverlayAssistantCardView.EMPTY_TEXT else parts.joinToString("\n\n")
   }
@@ -881,11 +918,14 @@ class FloatingAssistantService :
     cardView?.setReplyText(buildTranscriptText())
     cardView?.updatePlayback(0.0, 0.0, false)
     setBubbleStateInternal("thinking")
+    val context = screenContext
+    screenContext = ""
     emitEvent(
       FloatingAssistantEvents.ASK,
       Arguments.createMap().apply {
         putString("requestId", activeRequestId)
         putString("prompt", clean)
+        putString("screenContext", context)
       },
     )
   }
@@ -1043,6 +1083,37 @@ class FloatingAssistantService :
     } catch (_: Throwable) {
       cardView?.setStatus("No browser can open this link.", true)
     }
+  }
+
+  override fun onReadScreen() {
+    readScreenForContext()
+  }
+
+  override fun onScreenActionConfirmed() {
+    val kind = pendingActionKind
+    val argsJson = pendingActionArgs
+    pendingActionKind = ""
+    pendingActionArgs = ""
+    cardView?.clearConfirmation()
+    if (kind.isEmpty()) {
+      return
+    }
+    val service = FloatingAssistantAccessibilityService.instance
+    if (service == null) {
+      cardView?.setStatus("Screen reader is off. Turn it on in the app.", true)
+      return
+    }
+    val args = runCatching {
+      JSONObject(argsJson.ifBlank { "{}" })
+    }.getOrElse { JSONObject() }
+    executeScreenAction(service, kind, args)
+  }
+
+  override fun onScreenActionCancelled() {
+    pendingActionKind = ""
+    pendingActionArgs = ""
+    cardView?.clearConfirmation()
+    cardView?.setStatus("Action cancelled.", false)
   }
 
   override fun onCollapse() {
@@ -1244,21 +1315,6 @@ class FloatingAssistantService :
     cardView?.setReplyText(buildTranscriptText())
     cardView?.updatePlayback(0.0, 0.0, false)
     setBubbleStateInternal("idle")
-    celebrateReply()
-  }
-
-  /** Show DeviG's happy/teasing face for a moment after a reply, then idle. */
-  private fun celebrateReply() {
-    setCharacterStateInternal(FloatingAssistantDeviG.STATE_HAPPY)
-    mainHandler.postDelayed({
-      if (
-        !isGenerating &&
-        bubbleView?.statusState == "idle" &&
-        characterState == FloatingAssistantDeviG.STATE_HAPPY
-      ) {
-        setCharacterStateInternal(FloatingAssistantDeviG.STATE_IDLE)
-      }
-    }, 2600)
   }
 
   fun showAskError(requestId: String, message: String) {
@@ -1304,9 +1360,9 @@ class FloatingAssistantService :
     }
   }
 
-  /** Update DeviG's face in the card without touching the bubble ring. */
+  /** Update the card status label without touching the bubble ring. */
   private fun setCharacterStateInternal(state: String) {
-    val clean = FloatingAssistantDeviG.normalizeState(state)
+    val clean = FloatingAssistantAvatar.normalizeState(state)
     characterState = clean
     cardView?.setCharacterState(clean)
   }
@@ -1322,6 +1378,131 @@ class FloatingAssistantService :
 
   fun showStatusFromHost(message: String, isError: Boolean) {
     cardView?.setStatus(message, isError)
+  }
+
+  // ---------------------------------------------------------------------------
+  // Optional screen reader and safe opt-in phone actions
+  // ---------------------------------------------------------------------------
+
+  /** Read the current screen with the optional accessibility service. */
+  fun readScreenForContext() {
+    val service = FloatingAssistantAccessibilityService.instance
+    if (service == null) {
+      cardView?.setStatus(
+        "Screen reader is off. Turn on the optional screen reader in the app.",
+        true,
+      )
+      return
+    }
+    cardView?.setStatus("Reading screen…", false)
+    setCharacterStateInternal(FloatingAssistantAvatar.STATE_READING)
+    val compressed = runCatching { service.readScreen() }.getOrNull()
+    if (compressed == null || compressed.blocked) {
+      screenContext = ""
+      cardView?.setStatus(
+        compressed?.text ?: "Could not read the screen.",
+        true,
+      )
+      setCharacterStateInternal(FloatingAssistantAvatar.STATE_IDLE)
+      return
+    }
+    screenContext = FloatingScreenCompressor.formatScreenContext(compressed.text)
+    cardView?.setStatus(
+      "Read ${compressed.elements.size} elements. Ask a question about this screen.",
+      false,
+    )
+    setCharacterStateInternal(FloatingAssistantAvatar.STATE_IDLE)
+  }
+
+  fun setScreenActionsEnabledFromHost(enabled: Boolean) {
+    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putBoolean(KEY_SCREEN_ACTIONS, enabled)
+      .apply()
+  }
+
+  private fun screenActionsEnabled(): Boolean =
+    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getBoolean(KEY_SCREEN_ACTIONS, false)
+
+  /** Reload the bubble image after the user picked or reset it in the app. */
+  fun refreshBubbleAvatar() {
+    mainHandler.post { bubbleView?.refreshAvatar() }
+  }
+
+  /** Run one opt-in phone action requested by the assistant. */
+  fun performScreenActionFromHost(kind: String, argsJson: String) {
+    mainHandler.post {
+      val cleanKind = kind.trim().lowercase()
+      if (cleanKind !in FloatingActionExecutor.SUPPORTED_KINDS) {
+        cardView?.setStatus("Unsupported action.", true)
+        return@post
+      }
+      if (!screenActionsEnabled()) {
+        cardView?.setStatus("Turn on safe phone actions in the app first.", true)
+        return@post
+      }
+      val service = FloatingAssistantAccessibilityService.instance
+      if (service == null) {
+        cardView?.setStatus("Screen reader is off. Turn it on in the app.", true)
+        return@post
+      }
+      val args = runCatching {
+        JSONObject(argsJson.ifBlank { "{}" })
+      }.getOrElse { JSONObject() }
+      val label = screenActionLabel(service, cleanKind, args)
+      if (
+        FloatingActionExecutor.requiresConfirmation(
+          cleanKind,
+          args,
+          service.lastPackageName(),
+          label,
+        )
+      ) {
+        pendingActionKind = cleanKind
+        pendingActionArgs = args.toString()
+        if (!cardShown) {
+          showCard()
+        }
+        cardView?.requestConfirmation(
+          FloatingActionExecutor.confirmationMessage(cleanKind, args, label),
+        )
+        return@post
+      }
+      executeScreenAction(service, cleanKind, args)
+    }
+  }
+
+  private fun screenActionLabel(
+    service: FloatingAssistantAccessibilityService,
+    kind: String,
+    args: JSONObject,
+  ): String? {
+    if (kind != FloatingActionExecutor.KIND_TAP) {
+      return null
+    }
+    val index = if (args.has("index")) args.optInt("index", -1) else -1
+    if (index <= 0) {
+      return null
+    }
+    return service.lastElements()[index]?.label
+  }
+
+  private fun executeScreenAction(
+    service: FloatingAssistantAccessibilityService,
+    kind: String,
+    args: JSONObject,
+  ) {
+    val result = runCatching {
+      FloatingActionExecutor.execute(service, kind, args)
+    }.getOrElse { "Could not run the action." }
+    val failed = result.startsWith("Could not") ||
+      result.startsWith("Refused") ||
+      result.startsWith("Unsupported") ||
+      result.startsWith("Element") ||
+      result.startsWith("Tap needs") ||
+      result.startsWith("Type text needs")
+    cardView?.setStatus(result, failed)
   }
 
   fun submitExternalPrompt(prompt: String) {

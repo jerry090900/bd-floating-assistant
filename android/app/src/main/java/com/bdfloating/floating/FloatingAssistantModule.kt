@@ -1,12 +1,15 @@
 package com.bdfloating.floating
 
 import android.Manifest
+import android.app.Activity
 import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -14,6 +17,7 @@ import android.os.Looper
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.BaseActivityEventListener
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
@@ -22,6 +26,7 @@ import com.facebook.react.bridge.WritableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.facebook.react.modules.core.PermissionAwareActivity
 import com.facebook.react.modules.core.PermissionListener
+import java.io.FileOutputStream
 import java.util.concurrent.Executors
 
 /**
@@ -39,14 +44,36 @@ class FloatingAssistantModule(
   private val secureStore = FloatingAssistantSecureStore(reactContext)
   private val storageExecutor = Executors.newSingleThreadExecutor()
 
+  private var pendingImagePick: Promise? = null
+  private var pendingPersonaSave: Promise? = null
+  private var pendingPersonaJson = ""
+  private var pendingPersonaOpen: Promise? = null
+
+  private val activityListener = object : BaseActivityEventListener() {
+    override fun onActivityResult(
+      activity: Activity?,
+      requestCode: Int,
+      resultCode: Int,
+      data: Intent?,
+    ) {
+      when (requestCode) {
+        REQUEST_PICK_BUBBLE_IMAGE -> finishImagePick(resultCode, data)
+        REQUEST_SAVE_PERSONA -> finishPersonaSave(resultCode, data)
+        REQUEST_OPEN_PERSONA -> finishPersonaOpen(resultCode, data)
+      }
+    }
+  }
+
   override fun getName(): String = NAME
 
   override fun initialize() {
     super.initialize()
     FloatingAssistantService.eventSink = { name, params -> emitEvent(name, params) }
+    reactContext.addActivityEventListener(activityListener)
   }
 
   override fun invalidate() {
+    reactContext.removeActivityEventListener(activityListener)
     FloatingAssistantService.eventSink = null
     networkClient.shutdown()
     storageExecutor.shutdownNow()
@@ -145,6 +172,14 @@ class FloatingAssistantModule(
         putBoolean("notificationsRuntimeRequired", runtimeRequired)
         putBoolean("audioPermission", audioGranted)
         putBoolean("overlayRunning", FloatingAssistantService.instance != null)
+        putBoolean(
+          "accessibilityEnabled",
+          FloatingAssistantAccessibilityService.isConnected(),
+        )
+        putBoolean(
+          "customBubbleImage",
+          FloatingAssistantAvatar.hasCustomBubble(reactContext),
+        )
         putInt("sdkInt", Build.VERSION.SDK_INT)
       }
       promise.resolve(result)
@@ -470,9 +505,233 @@ class FloatingAssistantModule(
     }
   }
 
+  @ReactMethod
+  fun openAccessibilitySettings() {
+    val activity = reactContext.currentActivity
+    val starter = activity ?: reactContext
+    try {
+      val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+      if (activity == null) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      starter.startActivity(intent)
+    } catch (_: Throwable) {
+      // Device has no accessibility settings screen.
+    }
+  }
+
+  @ReactMethod
+  fun pickBubbleImage(promise: Promise) {
+    if (pendingImagePick != null) {
+      promise.resolve(false)
+      return
+    }
+    val activity = reactContext.currentActivity
+    if (activity == null) {
+      promise.resolve(false)
+      return
+    }
+    pendingImagePick = promise
+    try {
+      val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = "image/*"
+      }
+      activity.startActivityForResult(intent, REQUEST_PICK_BUBBLE_IMAGE)
+    } catch (_: Throwable) {
+      pendingImagePick = null
+      promise.resolve(false)
+    }
+  }
+
+  @ReactMethod
+  fun resetBubbleImage(promise: Promise) {
+    val removed = runCatching {
+      val file = FloatingAssistantAvatar.customBubbleFile(reactContext)
+      !file.exists() || file.delete()
+    }.getOrDefault(false)
+    mainHandler.post { FloatingAssistantService.instance?.refreshBubbleAvatar() }
+    promise.resolve(removed)
+  }
+
+  @ReactMethod
+  fun savePersonaBackup(json: String?, promise: Promise) {
+    val text = json ?: ""
+    if (text.isBlank()) {
+      promise.resolve(false)
+      return
+    }
+    val activity = reactContext.currentActivity
+    if (activity == null || pendingPersonaSave != null) {
+      promise.resolve(false)
+      return
+    }
+    pendingPersonaSave = promise
+    pendingPersonaJson = text
+    try {
+      val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = "application/json"
+        putExtra(Intent.EXTRA_TITLE, "bd-assistant-persona.json")
+      }
+      activity.startActivityForResult(intent, REQUEST_SAVE_PERSONA)
+    } catch (_: Throwable) {
+      pendingPersonaSave = null
+      pendingPersonaJson = ""
+      promise.resolve(false)
+    }
+  }
+
+  @ReactMethod
+  fun openPersonaBackup(promise: Promise) {
+    val activity = reactContext.currentActivity
+    if (activity == null || pendingPersonaOpen != null) {
+      promise.resolve(null)
+      return
+    }
+    pendingPersonaOpen = promise
+    try {
+      val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = "application/json"
+        putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/json", "text/plain"))
+      }
+      activity.startActivityForResult(intent, REQUEST_OPEN_PERSONA)
+    } catch (_: Throwable) {
+      pendingPersonaOpen = null
+      promise.resolve(null)
+    }
+  }
+
+  @ReactMethod
+  fun setScreenActionsEnabled(enabled: Boolean) {
+    reactContext
+      .getSharedPreferences(
+        FloatingAssistantService.PREFS_NAME,
+        Context.MODE_PRIVATE,
+      )
+      .edit()
+      .putBoolean(FloatingAssistantService.KEY_SCREEN_ACTIONS, enabled)
+      .apply()
+    mainHandler.post {
+      FloatingAssistantService.instance?.setScreenActionsEnabledFromHost(enabled)
+    }
+  }
+
+  @ReactMethod
+  fun performScreenAction(kind: String?, argsJson: String?) {
+    val clean = kind?.trim().orEmpty()
+    if (clean.isEmpty()) {
+      return
+    }
+    val args = argsJson ?: "{}"
+    mainHandler.post {
+      FloatingAssistantService.instance?.performScreenActionFromHost(clean, args)
+    }
+  }
+
+  private fun finishImagePick(resultCode: Int, data: Intent?) {
+    val promise = pendingImagePick ?: return
+    pendingImagePick = null
+    val uri = data?.data
+    if (resultCode != Activity.RESULT_OK || uri == null) {
+      promise.resolve(false)
+      return
+    }
+    promise.resolve(saveBubbleImage(uri))
+    mainHandler.post { FloatingAssistantService.instance?.refreshBubbleAvatar() }
+  }
+
+  /** Downsample the picked image to a private 128x128 PNG. */
+  private fun saveBubbleImage(uri: Uri): Boolean {
+    return try {
+      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      reactContext.contentResolver.openInputStream(uri)?.use {
+        BitmapFactory.decodeStream(it, null, bounds)
+      }
+      val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
+      if (maxSide <= 0) {
+        return false
+      }
+      val target = FloatingAssistantAvatar.CUSTOM_BUBBLE_PX
+      var sample = 1
+      while (maxSide / (sample * 2) >= target) {
+        sample *= 2
+      }
+      val decoded = reactContext.contentResolver.openInputStream(uri)?.use {
+        BitmapFactory.decodeStream(
+          it,
+          null,
+          BitmapFactory.Options().apply { inSampleSize = sample },
+        )
+      } ?: return false
+      val side = minOf(decoded.width, decoded.height).coerceAtLeast(1)
+      val square = Bitmap.createBitmap(
+        decoded,
+        (decoded.width - side) / 2,
+        (decoded.height - side) / 2,
+        side,
+        side,
+      )
+      val scaled = Bitmap.createScaledBitmap(square, target, target, true)
+      val saved = FileOutputStream(
+        FloatingAssistantAvatar.customBubbleFile(reactContext),
+      ).use { out -> scaled.compress(Bitmap.CompressFormat.PNG, 92, out) }
+      if (square !== decoded) {
+        square.recycle()
+      }
+      if (scaled !== square && scaled !== decoded) {
+        scaled.recycle()
+      }
+      decoded.recycle()
+      saved
+    } catch (_: Throwable) {
+      false
+    }
+  }
+
+  private fun finishPersonaSave(resultCode: Int, data: Intent?) {
+    val promise = pendingPersonaSave ?: return
+    pendingPersonaSave = null
+    val text = pendingPersonaJson
+    pendingPersonaJson = ""
+    val uri = data?.data
+    if (resultCode != Activity.RESULT_OK || uri == null) {
+      promise.resolve(false)
+      return
+    }
+    val saved = runCatching {
+      reactContext.contentResolver.openOutputStream(uri)?.use { out ->
+        out.write(text.toByteArray(Charsets.UTF_8))
+        out.flush()
+      } != null
+    }.getOrDefault(false)
+    promise.resolve(saved)
+  }
+
+  private fun finishPersonaOpen(resultCode: Int, data: Intent?) {
+    val promise = pendingPersonaOpen ?: return
+    pendingPersonaOpen = null
+    val uri = data?.data
+    if (resultCode != Activity.RESULT_OK || uri == null) {
+      promise.resolve(null)
+      return
+    }
+    val text = runCatching {
+      reactContext.contentResolver.openInputStream(uri)?.use { input ->
+        input.readBytes().toString(Charsets.UTF_8).take(MAX_PERSONA_BYTES)
+      }
+    }.getOrNull()
+    promise.resolve(text?.takeIf { it.isNotBlank() })
+  }
+
   companion object {
     const val NAME = "FloatingAssistantModule"
     private const val REQUEST_NOTIFICATIONS = 4202
     private const val REQUEST_AUDIO = 4203
+    private const val REQUEST_PICK_BUBBLE_IMAGE = 4204
+    private const val REQUEST_SAVE_PERSONA = 4205
+    private const val REQUEST_OPEN_PERSONA = 4206
+    private const val MAX_PERSONA_BYTES = 64 * 1024
   }
 }
