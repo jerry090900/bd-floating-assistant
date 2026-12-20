@@ -7,10 +7,16 @@ the full model list automatically, and keeps the code small enough to copy into
 
 ## What it does
 
-- **DeviG, the visual character**: a circular DeviG avatar is the floating
-  bubble, and a half-body DeviG portrait sits at the top of the reply card.
-  DeviG has 4 local states: Idle, Thinking, Speaking and a happy/teasing
-  reaction after each reply.
+- **Neutral default assistant**: the public app ships no character artwork.
+  The floating bubble is a crisp, theme-aware `BD` circular badge, and the card
+  header shows `BD Assistant` plus a clean status label: `Ready`,
+  `Reading screen…`, `Thinking…` or `Speaking…`. You can pick a private custom
+  bubble image on the phone (downsampled to about 128×128 px, stored only in
+  private app storage) and reset it to the `BD` icon at any time.
+- **Optional local persona**: leave the prompt empty for the neutral default
+  (`You are BD Assistant, a helpful, concise, and reliable AI assistant.`) or
+  write your own. A persona stays on the phone, is never sent in a provider
+  config export, and can be saved/restored as a local persona backup file.
 - **Multiple provider profiles**: save OpenAI, OpenRouter, Google Gemini,
   Anthropic, Groq, DeepSeek, Mistral, Cerebras, Ollama (Local / PC), LM Studio
   (Local / PC) or Custom. Add, edit, duplicate, rename, delete and switch
@@ -100,7 +106,7 @@ the full model list automatically, and keeps the code small enough to copy into
 6. Optional: set **Reasoning effort** (`Default` sends nothing), **Timeout**
    (ms), **Custom headers** as JSON (for example
    `{"HTTP-Referer":"https://myapp.example"}`), **Persona** and **Stream
-   replies**. Leave persona empty for DeviG's default personality.
+   replies**. Leave persona empty for the neutral BD Assistant default.
 7. Tap **Test connection**. The result chips show the models check and the key
    check. On a failure, tap **Copy error details**.
 8. Tap **Start Floating Bubble**.
@@ -165,24 +171,28 @@ API keys over plain HTTP to a public server.
    JSON, wrong version, missing fields or bad protocol show a clear error. New
    profiles are added; existing profiles stay untouched.
 
-### DeviG character states
-- The floating bubble shows DeviG's circular avatar. It is still draggable,
-  snaps to edges and can be dropped on the dismiss target.
-- Open the card: the DeviG portrait is at the top left.
-- `Idle` = waiting. `Thinking…` when you send a question (bubble ring turns
-  blue). `Speaking…` while Android TTS plays a reply (ring turns green).
-  `Teasing you` = happy reaction shown for about 2.5 seconds after a reply.
+### Bubble and status
+- The floating bubble shows a circular `BD` badge drawn in code. It is still
+  draggable, snaps to edges and can be dropped on the dismiss target.
+- **Choose custom bubble image** keeps the picked photo local: it is cut to a
+  square, downsampled to about 128×128 px and saved in private app storage.
+  **Reset to "BD" icon** deletes it.
+- Status label: `Ready` = waiting, `Reading screen…` while the screen is read,
+  `Thinking…` when you send a question (bubble ring turns blue), `Speaking…`
+  while Android TTS plays a reply (ring turns green).
 
-### Setting up DeviG images
-DeviG uses 5 local PNG files in
-`android/app/src/main/res/drawable-nodpi/`:
-- `devig_avatar.png` — square avatar for the circular bubble (160×160 or larger).
-- `devig_idle.png` — card portrait, idle state (3:4, 160×215 or larger).
-- `devig_thinking.png`, `devig_speaking.png`, `devig_happy.png`.
+### Optional screen reader (`OpenPhoneUse` pattern)
 
-Replace these files with your own PNGs and keep the same names and aspect
-ratios. If a file is missing, the bubble falls back to a `BD` circle and the
-card shows no portrait.
+The bubble works fully without it. Turn on **BD Assistant screen reader
+(Optional)** in Android Settings → Accessibility to use the **Read screen**
+chip. It compresses the current app window into compact numbered lines and
+sends them as context with your next question. Password fields are skipped,
+protected screens show `Screen content protected by app`, and nothing is
+stored or sent on its own.
+
+The compressor, edge guard, notification text polish and safe actions follow
+the pattern of `joungminsung/OpenPhoneUse` (MIT License). No original artwork
+is included.
 
 ### Other checks
 - **Chat + streaming**: tap the bubble, ask a question, watch partial words,
@@ -215,7 +225,8 @@ card shows no portrait.
   - `sse.ts` — SSE parser + OpenAI and Anthropic content extraction.
   - `transport.ts` — native streaming transport + fetch fallback.
   - `apiClient.ts` — OpenAI-compatible / Anthropic / Ollama requests, streaming
-    `sendChat`, `testConnection`, DeviG persona, history trimming.
+    `sendChat`, `testConnection`, neutral BD Assistant prompt, history
+    trimming.
   - `nativeAdapter.ts` — API chat + Android TTS + backup provider fallback.
   - `hostController.ts` — overlay events, history, stop/new chat/paste/remember,
     provider + model switching; `// BD-AI MERGE HOOK` comments.
@@ -231,12 +242,19 @@ card shows no portrait.
     headers, secure storage, clipboard read/write, permissions).
   - `FloatingAssistantNetworkClient.kt` — HttpURLConnection streaming client
     with custom headers and OpenAI/Anthropic parsing.
+  - `FloatingAssistantAvatar.kt` (neutral states + private custom bubble
+    image), `FloatingScreenCompressor.kt` (screen tree → compact lines),
+    `FloatingAssistantAccessibilityService.kt` (optional screen reader),
+    `FloatingActionExecutor.kt` (safe opt-in actions),
+    `FloatingEdgeGuard.kt` (keeps taps off system gesture edges),
+    `FloatingNotifyText.kt` (Markdown stripping + ~400 ms throttle).
   - `FloatingAssistantSecureStore.kt`, `FloatingAssistantTts.kt`,
-    `FloatingAssistantVoiceInput.kt`, `FloatingAssistantDeviG.kt`
-    (DeviG states + bitmap cache), `FloatingAssistantEvents.kt`,
+    `FloatingAssistantVoiceInput.kt`, `FloatingAssistantEvents.kt`,
     `FloatingAssistantPalette.kt`, `FloatingAssistantGeometry.kt`,
     `FloatingAssistantPackage.kt`.
-- `android/app/src/main/res/drawable-nodpi/` — DeviG PNG images.
+- `android/app/src/main/res/xml/accessibility_service_config.xml` — config for
+  the optional screen reader. `res/drawable-nodpi/` no longer exists: the old
+  character PNG files were deleted.
 - `android/app/src/main/res/xml/network_security_config.xml` — HTTPS enforced;
   cleartext only for local test hosts.
 - `__tests__/floating/` — Jest tests (URL normalization, model parsing across

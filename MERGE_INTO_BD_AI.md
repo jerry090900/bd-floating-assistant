@@ -47,22 +47,23 @@ Copy these folders from this repo into `jerry090900/BD-ai`:
    `OverlayDismissTargetView.kt`, `FloatingAssistantModule.kt`,
    `FloatingAssistantNetworkClient.kt`, `FloatingAssistantSecureStore.kt`,
    `FloatingAssistantTts.kt`, `FloatingAssistantVoiceInput.kt`,
-   `FloatingAssistantDeviG.kt`, `FloatingAssistantEvents.kt`,
-   `FloatingAssistantPalette.kt`, `FloatingAssistantGeometry.kt`,
-   `FloatingAssistantPackage.kt`.
+   `FloatingAssistantAvatar.kt`, `FloatingScreenCompressor.kt`,
+   `FloatingAssistantAccessibilityService.kt`, `FloatingActionExecutor.kt`,
+   `FloatingEdgeGuard.kt`, `FloatingNotifyText.kt`,
+   `FloatingAssistantEvents.kt`, `FloatingAssistantPalette.kt`,
+   `FloatingAssistantGeometry.kt`, `FloatingAssistantPackage.kt`.
 
-   Also change the `R` import in `FloatingAssistantService.kt` and
-   `FloatingAssistantDeviG.kt` from `import com.bdfloating.R` to
-   `import com.jerry090900.bd.R`.
+   Also change the `R` import in `FloatingAssistantService.kt` from
+   `import com.bdfloating.R` to `import com.jerry090900.bd.R`. The BD-ai
+   namespace is `com.jerry090900.bd`, so `R` resolves through
+   `com.jerry090900.bd.R`; no other Kotlin file imports `R`.
 
 3. Also copy `android/app/src/main/res/drawable/ic_floating_notification.xml`
    and `ic_launcher_floating.xml` to the same `res/drawable` folder in BD-ai.
 
-4. Copy the DeviG images from
-   `android/app/src/main/res/drawable-nodpi/` → `drawable-nodpi/` in BD-ai:
-   `devig_avatar.png`, `devig_idle.png`, `devig_thinking.png`,
-   `devig_speaking.png`, `devig_happy.png`. Keep the file names; the Kotlin
-   code looks them up by name through `FloatingAssistantDeviG.kt`.
+4. No artwork to copy. The old character PNG files and the character helper
+   were removed; the bubble draws a `BD` badge and a user can pick a private
+   custom image at runtime.
 
 Also copy `android/app/src/main/res/xml/network_security_config.xml` →
 `android/app/src/main/res/xml/network_security_config.xml` in BD-ai. It keeps
@@ -302,6 +303,10 @@ JS → native bridge calls (all in `FloatingAssistantModule`):
   client also parses Anthropic streaming (`content_block_delta`) and full
   `content` array replies, and handles Ollama's OpenAI-compatible endpoint.
 - Speech: `speakText(requestId, text)`, `stopSpeaking`
+- Screen reader and actions: `openAccessibilitySettings`, `pickBubbleImage`,
+  `resetBubbleImage`, `setScreenActionsEnabled(enabled)`,
+  `performScreenAction(kind, argsJson)`
+- Persona backup: `savePersonaBackup(json)`, `openPersonaBackup()`
 - Storage / clipboard / permission: `readSecureValue`, `writeSecureValue`,
   `readClipboard`, `writeClipboard`, `requestNotificationPermission`,
   `requestAudioPermission`
@@ -311,12 +316,24 @@ and history with BD-ai's own storage instead of `src/floating/storage.ts`; the
 store actions (`setSettings`, `addNote`, `beginAsk`, `completeAsk`, `failAsk`,
 `clearMessages`) stay the same.
 
-## 5. DeviG persona and visuals
+## 5. Neutral default and optional screen reader
 
-- `src/floating/apiClient.ts` exports `DEFAULT_SYSTEM_PROMPT` with the DeviG
-  persona (teasing, playful, helpful, English only). It is used when the
-  user's persona field is empty. Change that constant if BD-ai wants a
-  different default.
+- `src/floating/persona.ts` exports `DEFAULT_SYSTEM_PROMPT` (`You are BD
+  Assistant, a helpful, concise, and reliable AI assistant.`). It is used when
+  the user's persona field is empty. A custom persona is local-only:
+  `exportProviderConfig()` strips it, and `buildPersonaBackup()` /
+  `parsePersonaBackup()` handle a persona-only backup file.
+- Optional `AccessibilityService`: `FloatingAssistantAccessibilityService`
+  reads the active window only when the user taps **Read screen**, compresses
+  it with `FloatingScreenCompressor`, and skips password fields. Safe actions
+  (`tap`, `type_text`, `scroll`, `back`, `home`, `open_app`) run only when
+  `setScreenActionsEnabled(true)` was set, and sensitive targets ask for
+  confirmation in the card first. Add the service block from
+  `AndroidManifest.xml`, `res/xml/accessibility_service_config.xml` and the two
+  `accessibility_service_*` strings when merging. If BD-ai skips it, the
+  overlay still works and `getStatus().accessibilityEnabled` stays false.
+- Kotlin/JS attribution: the compressor, edge guard, notification polish and
+  safe actions follow `joungminsung/OpenPhoneUse` (MIT License).
 - `src/floating/providers.ts` holds the 11 presets (OpenAI, OpenRouter,
   Google Gemini, Anthropic, Groq, DeepSeek, Mistral, Cerebras, Ollama, LM
   Studio, Custom) with their protocol. `providerEndpoint.ts` normalizes pasted
@@ -335,12 +352,13 @@ store actions (`setSettings`, `addNote`, `beginAsk`, `completeAsk`, `failAsk`,
   `cycleModel` event. When you replace `createBdAiAdapter()` with BD-ai's own
   adapter, BD-ai's `providerStore.ts` / `capabilityRouter.ts` can take over
   those two hooks; the native overlay still emits `cycleModel`.
-- Overlay visuals: `OverlayBubbleView` draws the circular `devig_avatar.png`
-  (falls back to a `BD` circle if the drawable is missing) and the card header
-  shows the DeviG portrait with Idle / Thinking / Speaking / Happy states.
-  The service drives those states through `setBubbleStateInternal()` and
-  `celebrateReply()` (happy for ~2.6 s after a reply). No extra wiring is
-  needed in BD-ai.
+- Overlay visuals: `OverlayBubbleView` draws a crisp theme-aware `BD` badge or
+  a downsampled ~128×128 px private custom image loaded by
+  `FloatingAssistantAvatar`. The card header shows `BD Assistant`, the status
+  label (`Ready`, `Reading screen…`, `Thinking…`, `Speaking…`), a **Read
+  screen** chip and a confirmation prompt before sensitive screen actions.
+  The service drives states through `setBubbleStateInternal()`. No extra
+  wiring is needed in BD-ai.
 - `OverlayQuickMenuView` has a **Switch provider** row that emits the same
   `cycleModel` event as the card model chip. The service's existing
   `onCycleModel()` handles both, so no BD-ai change is needed beyond copying
