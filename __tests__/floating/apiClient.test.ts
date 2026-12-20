@@ -79,8 +79,7 @@ describe('apiClient request building', () => {
 
   test('uses the default system prompt when persona and notes are empty', () => {
     expect(composeSystemPrompt('  ', [])).toBe(DEFAULT_SYSTEM_PROMPT);
-    expect(DEFAULT_SYSTEM_PROMPT).toContain('DeviG');
-    expect(DEFAULT_SYSTEM_PROMPT).toContain('English only');
+    expect(DEFAULT_SYSTEM_PROMPT).toContain('BD Assistant');
     expect(trimHistory([{ role: 'user', content: '  ' }])).toEqual([]);
   });
 
@@ -372,7 +371,7 @@ describe('protocol support', () => {
         { role: 'user', content: 'second' },
       ],
       prompt: 'next',
-      systemPrompt: 'You are DeviG.',
+      systemPrompt: 'You are a local persona.',
       transport,
     });
     await expect(handle.promise).resolves.toBe('hello');
@@ -384,7 +383,7 @@ describe('protocol support', () => {
       system?: string;
       messages?: Array<{ role: string; content: string }>;
     };
-    expect(body.system).toBe('You are DeviG.');
+    expect(body.system).toBe('You are a local persona.');
     expect(body.messages).toEqual([
       { role: 'user', content: 'first\n\nsecond\n\nnext' },
     ]);
