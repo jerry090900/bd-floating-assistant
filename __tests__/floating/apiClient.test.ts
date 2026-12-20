@@ -346,7 +346,8 @@ describe('protocol support', () => {
     expect(seenHeaders['anthropic-version']).toBe('2023-06-01');
     expect(seenHeaders.Authorization).toBeUndefined();
     expect(seenBody.model).toBe('claude-sonnet-4');
-    expect(seenBody.max_tokens).toBe(1);
+    // Reasoning models need room for hidden reasoning plus the visible reply.
+    expect(seenBody.max_tokens).toBe(64);
     expect(seenBody.stream).toBe(false);
     expect(seenBody.messages).toEqual([
       { role: 'user', content: 'Reply with the single word OK.' },

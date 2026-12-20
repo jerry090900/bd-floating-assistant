@@ -619,6 +619,21 @@ class FloatingAssistantModule(
   }
 
   @ReactMethod
+  fun setWebSearchEnabled(enabled: Boolean) {
+    reactContext
+      .getSharedPreferences(
+        FloatingAssistantService.PREFS_NAME,
+        Context.MODE_PRIVATE,
+      )
+      .edit()
+      .putBoolean(FloatingAssistantService.KEY_WEB_SEARCH, enabled)
+      .apply()
+    mainHandler.post {
+      FloatingAssistantService.instance?.setWebSearchEnabledFromHost(enabled)
+    }
+  }
+
+  @ReactMethod
   fun performScreenAction(kind: String?, argsJson: String?) {
     val clean = kind?.trim().orEmpty()
     if (clean.isEmpty()) {

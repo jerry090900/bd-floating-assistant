@@ -303,6 +303,8 @@ JS → native bridge calls (all in `FloatingAssistantModule`):
   client also parses Anthropic streaming (`content_block_delta`) and full
   `content` array replies, and handles Ollama's OpenAI-compatible endpoint.
 - Speech: `speakText(requestId, text)`, `stopSpeaking`
+- Web search: `setWebSearchEnabled(enabled)` keeps the card chip in sync; the
+  chip emits `FloatingAssistantToggleWebSearch` (`{ enabled }`) to the host
 - Screen reader and actions: `openAccessibilitySettings`, `pickBubbleImage`,
   `resetBubbleImage`, `setScreenActionsEnabled(enabled)`,
   `performScreenAction(kind, argsJson)`
@@ -315,6 +317,55 @@ If BD-ai does not copy the standalone settings screen, persist settings, notes
 and history with BD-ai's own storage instead of `src/floating/storage.ts`; the
 store actions (`setSettings`, `addNote`, `beginAsk`, `completeAsk`, `failAsk`,
 `clearMessages`) stay the same.
+
+## 4b. Copy `src/web/` (keyless web search + page reader)
+
+`src/web/` is a standalone module. It is pure TypeScript, has no npm
+packages, and imports nothing from `src/floating/`. Copy the folder as-is:
+
+```
+src/web/types.ts
+src/web/ddgSearch.ts
+src/web/htmlToMarkdown.ts
+src/web/pageFetcher.ts
+src/web/webResearch.ts
+src/web/index.ts
+```
+
+That is the whole drop-in. In BD-ai:
+
+```ts
+import { runWebResearch } from './web';
+
+const context = await runWebResearch('latest Android release', {
+  maxResults: 5,
+  fetchTopPages: 2,
+  onStatus: line => setStatus(line), // "Searching web…", "Reading 2 sources…"
+});
+// Put context.promptBlock into the system prompt, then show
+// context.sources as tappable links under the reply.
+```
+
+What it does:
+
+- Searches DuckDuckGo without a key: `html.duckduckgo.com/html/` first, then
+  `lite.duckduckgo.com/lite/`. Real destination URLs are decoded from `uddg=`.
+  Ads and duplicate URLs are dropped. A `202`, a bot check, a timeout or a
+  network error becomes one typed `WebSearchError`; it never retries in a loop.
+- Reads the top 1-2 pages with `fetchPageAsMarkdown()`: 12 s timeout,
+  1.5 MB cap, HTML-only, and only public `http://` / `https://` URLs
+  (`file:`, `javascript:`, `data:`, `localhost` and LAN IPs are blocked).
+- `htmlToMarkdown()` converts headings, paragraphs, lists, links, quotes,
+  code and tables to clean Markdown, strips scripts/nav/headers/footers and
+  caps the text at 12000 characters by default.
+
+If BD-ai does not want the floating settings screen, it only needs
+`runWebResearch()`; everything else is optional.
+
+In this app the toggle lives in two places: the **Web search** switch and page
+count in `App.tsx`, and the **Web** chip in the floating card. The host wires
+it in `src/floating/hostController.ts` (`runFloatingWebResearch`) and stores the
+setting with `src/floating/webSearchPrefs.ts`.
 
 ## 5. Neutral default and optional screen reader
 
@@ -352,6 +403,17 @@ store actions (`setSettings`, `addNote`, `beginAsk`, `completeAsk`, `failAsk`,
   `cycleModel` event. When you replace `createBdAiAdapter()` with BD-ai's own
   adapter, BD-ai's `providerStore.ts` / `capabilityRouter.ts` can take over
   those two hooks; the native overlay still emits `cycleModel`.
+- Card header: the `–` and `×` buttons were removed. Tap anywhere outside the
+  card to collapse it; the card window is removed at once, so touches reach the
+  app below. The red drag-to-Stop target and the notification Stop button still
+  end the session.
+- Screen reader: `onServiceConnected()` sets
+  `FLAG_RETRIEVE_INTERACTIVE_WINDOWS`, and `readScreen()` walks `windows` from
+  top to bottom, skipping the keyboard, our own overlay, `com.android.systemui`
+  and the launcher, so **Read screen** returns the real app window.
+- TTS: `FloatingAssistantTts` strips Markdown before `speak()`, so it never
+  says "asterisk asterisk" or "backquote". `src/floating/ttsText.ts` holds the
+  same rules for tests.
 - Overlay visuals: `OverlayBubbleView` draws a crisp theme-aware `BD` badge or
   a downsampled ~128×128 px private custom image loaded by
   `FloatingAssistantAvatar`. The card header shows `BD Assistant`, the status
