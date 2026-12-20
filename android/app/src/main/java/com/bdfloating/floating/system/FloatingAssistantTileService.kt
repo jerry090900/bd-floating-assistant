@@ -49,7 +49,7 @@ class FloatingAssistantTileService : TileService() {
       intent,
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
-    val start = Runnable { collapseAndStart(pending) }
+    val start = Runnable { collapseAndStart(pending, intent) }
     if (isLocked) {
       unlockAndRun(start)
     } else {
@@ -57,13 +57,14 @@ class FloatingAssistantTileService : TileService() {
     }
   }
 
-  private fun collapseAndStart(pending: PendingIntent) {
+  private fun collapseAndStart(pending: PendingIntent, intent: Intent) {
     try {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
         startActivityAndCollapse(pending)
       } else {
+        // PendingIntent.getIntent() only exists on API 34+, so pass the Intent.
         @Suppress("DEPRECATION")
-        startActivityAndCollapse(pending.intent)
+        startActivityAndCollapse(intent)
       }
     } catch (_: Throwable) {
       // Foreground-service start denied from the shade: opening the app failed.
