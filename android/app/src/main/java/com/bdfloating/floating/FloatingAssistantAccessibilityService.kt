@@ -1,6 +1,7 @@
 package com.bdfloating.floating
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.graphics.Rect
@@ -32,6 +33,14 @@ class FloatingAssistantAccessibilityService : AccessibilityService() {
   override fun onServiceConnected() {
     super.onServiceConnected()
     instance = this
+    // Ask for every interactive window, not only the focused one. Without
+    // this the reader can end up with the status bar window only.
+    serviceInfo?.let { info ->
+      info.flags = info.flags or
+        AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+        AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+      runCatching { serviceInfo = info }
+    }
   }
 
   override fun onDestroy() {
@@ -63,7 +72,11 @@ class FloatingAssistantAccessibilityService : AccessibilityService() {
     var active: AccessibilityWindowInfo? = null
     var root: AccessibilityNodeInfo? = null
 
+    // Top-to-bottom order: the top window is the one the user sees. Skip the
+    // keyboard, our own overlay and the system UI (status bar clock/battery),
+    // so "Read screen" returns the real app window instead of the clock.
     val windowList = runCatching { windows }.getOrNull().orEmpty()
+      .sortedByDescending { runCatching { it.layer }.getOrDefault(0) }
     for (window in windowList) {
       if (window.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
         keyboardVisible = true
@@ -74,9 +87,10 @@ class FloatingAssistantAccessibilityService : AccessibilityService() {
       }
       val windowRoot = runCatching { window.root }.getOrNull() ?: continue
       val pkg = windowRoot.packageName?.toString()
-      if (pkg == packageName) {
+      if (pkg == packageName || isSystemChrome(pkg)) {
         continue
       }
+      // Prefer the active app window, otherwise the topmost readable one.
       if (window.isActive || active == null) {
         active = window
         root = windowRoot
@@ -87,7 +101,12 @@ class FloatingAssistantAccessibilityService : AccessibilityService() {
     }
     if (root == null) {
       val fallback = runCatching { rootInActiveWindow }.getOrNull()
-      if (fallback != null && fallback.packageName?.toString() != packageName) {
+      val fallbackPackage = fallback?.packageName?.toString()
+      if (
+        fallback != null &&
+        fallbackPackage != packageName &&
+        !isSystemChrome(fallbackPackage)
+      ) {
         root = fallback
       }
     }
@@ -145,6 +164,18 @@ class FloatingAssistantAccessibilityService : AccessibilityService() {
     lastElements = compressed.elements
     lastPackage = packageName
     return compressed
+  }
+
+  /** System UI windows only add the clock, battery and notification icons. */
+  private fun isSystemChrome(pkg: String?): Boolean {
+    val clean = pkg?.trim()?.lowercase().orEmpty()
+    if (clean.isEmpty()) {
+      return true
+    }
+    return clean == "com.android.systemui" ||
+      clean == "android" ||
+      clean == "com.android.permissioncontroller" ||
+      clean.startsWith("com.android.launcher")
   }
 
   private fun countNodes(node: ScreenNode): Int {

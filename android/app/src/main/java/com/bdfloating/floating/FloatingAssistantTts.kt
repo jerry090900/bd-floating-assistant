@@ -137,7 +137,9 @@ internal class FloatingAssistantTts(
       events.onError(requestId, "Text-to-speech is not available on this device.")
       return
     }
-    val clean = text.trim()
+    // Strip Markdown first, so TTS never says "asterisk asterisk" or
+    // "backquote". Same rules as src/floating/ttsText.ts.
+    val clean = stripMarkdownForSpeech(text).trim()
     if (clean.isEmpty()) {
       events.onError(requestId, "Nothing to speak.")
       return
@@ -250,6 +252,46 @@ internal class FloatingAssistantTts(
     current = null
     stopTicker()
     events.onError(active.requestId, message)
+  }
+
+  /** Remove Markdown markers and keep plain sentences for the voice. */
+  private fun stripMarkdownForSpeech(input: String): String {
+    if (input.isBlank()) {
+      return ""
+    }
+    var text = input
+    // Fenced code blocks keep the code, lose the fences.
+    text = text.replace(Regex("```[a-zA-Z0-9_-]*\\s*\\n?([\\s\\S]*?)```")) { " ${it.groupValues[1]} " }
+    text = text.replace(Regex("`([^`\\n]+)`"), "\$1")
+    // Images then links.
+    text = text.replace(Regex("!\\[([^\\]]*)\\]\\([^)]*\\)"), "\$1")
+    text = text.replace(Regex("\\[([^\\]]+)\\]\\([^)]*\\)"), "\$1")
+    // Headings and blockquotes.
+    text = text.replace(Regex("(?m)^[ \\t]{0,3}#{1,6}[ \\t]+"), "")
+    text = text.replace(Regex("(?m)^[ \\t]{0,3}>[ \\t]?"), "")
+    // Horizontal rules.
+    text = text.replace(Regex("(?m)^[ \\t]{0,3}([-*_])(?:[ \\t]*\\1){2,}[ \\t]*$"), " ")
+    // Bold, italic, strikethrough.
+    text = text.replace(Regex("\\*\\*\\*([^*]+)\\*\\*\\*"), "$1")
+    text = text.replace(Regex("\\*\\*([^*]+)\\*\\*"), "$1")
+    text = text.replace(Regex("__([^_]+)__"), "$1")
+    text = text.replace(Regex("(^|[\\s(])\\*([^*\\n]+)\\*(?=[\\s).,;:!?]|$)"), "\$1\$2")
+    text = text.replace(Regex("(^|[\\s(])_([^_\\n]+)_(?=[\\s).,;:!?]|$)"), "\$1\$2")
+    text = text.replace(Regex("~~([^~]+)~~"), "$1")
+    // List markers.
+    text = text.replace(Regex("(?m)^[ \\t]*[-*+][ \\t]+"), "")
+    text = text.replace(Regex("(?m)^[ \\t]*\\d+[.)][ \\t]+"), "")
+    // Table pipes read better as commas.
+    text = text.replace(Regex("(?m)^[ \\t]*\\|?[ \\t]*:?-{3,}:?[ \\t]*(\\|[ \\t]*:?-{3,}:?[ \\t]*)*\\|?[ \\t]*$"), "")
+    text = text.replace(Regex("[ \\t]*\\|[ \\t]*"), ", ")
+    // Any leftover single marker.
+    text = text.replace(Regex("[*_`#~]+"), " ")
+    return text
+      .replace(Regex("[ \\t]{2,}"), " ")
+      .split("\\n")
+      .joinToString("\\n") { it.trim() }
+      .replace(Regex("\\n{3,}"), "\\n\\n")
+      .trim()
   }
 
   private fun estimateDurationSec(text: String): Double {
