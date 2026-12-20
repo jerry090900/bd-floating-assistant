@@ -147,11 +147,17 @@ export async function runWebResearch(
   };
 }
 
-/** Tappable source list placed under a cited reply. Plain text, one URL per line. */
+/**
+ * Compact source chips placed under a cited reply: `Sources (2): [1](url) · [2](url)`.
+ * The floating card turns each `[n](url)` into a short tappable domain chip, so a
+ * reply never ends with a multi-line dump of raw URLs.
+ */
 export function formatSourcesFooter(sources: WebSource[]): string {
   if (sources.length === 0) {
     return '';
   }
-  const lines = sources.map(source => `[${source.index}] ${source.title}\n${source.url}`);
-  return `\n\nSources\n${lines.join('\n')}`;
+  const chips = sources
+    .map(source => `[${source.index}](${source.url})`)
+    .join(' \u00b7 ');
+  return `\n\nSources (${sources.length}): ${chips}`;
 }

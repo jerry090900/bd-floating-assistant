@@ -51,7 +51,17 @@ Copy these folders from this repo into `jerry090900/BD-ai`:
    `FloatingAssistantAccessibilityService.kt`, `FloatingActionExecutor.kt`,
    `FloatingEdgeGuard.kt`, `FloatingNotifyText.kt`,
    `FloatingAssistantEvents.kt`, `FloatingAssistantPalette.kt`,
-   `FloatingAssistantGeometry.kt`, `FloatingAssistantPackage.kt`.
+   `FloatingAssistantGeometry.kt`, `FloatingAssistantPackage.kt`,
+   `FloatingAssistantNotifications.kt`, `FloatingReplyFormat.kt`,
+   `OverlayCaptionView.kt`, `FloatingAssistantShared.kt`.
+
+   Also copy the subpackage
+   `android/app/src/main/java/com/bdfloating/floating/system/` →
+   `android/app/src/main/java/com/jerry090900/bd/floating/system/`
+   (`FloatingAssistantTileService.kt`). Change its package line to
+   `package com.jerry090900.bd.floating.system` and its two app imports from
+   `com.bdfloating.MainActivity` / `com.bdfloating.floating...` to
+   `com.jerry090900.bd.MainActivity` / `com.jerry090900.bd.floating...`.
 
    Also change the `R` import in `FloatingAssistantService.kt` from
    `import com.bdfloating.R` to `import com.jerry090900.bd.R`. The BD-ai
@@ -303,8 +313,14 @@ JS → native bridge calls (all in `FloatingAssistantModule`):
   client also parses Anthropic streaming (`content_block_delta`) and full
   `content` array replies, and handles Ollama's OpenAI-compatible endpoint.
 - Speech: `speakText(requestId, text)`, `stopSpeaking`
-- Web search: `setWebSearchEnabled(enabled)` keeps the card chip in sync; the
-  chip emits `FloatingAssistantToggleWebSearch` (`{ enabled }`) to the host
+- Web search: `setWebSearchMode('off'|'auto'|'on')` keeps the card chip in
+  sync (`setWebSearchEnabled(true/false)` still works and maps to on/off). The
+  chip emits `FloatingAssistantToggleWebSearch` (`{ mode, enabled }`) to the
+  host, which cycles Off → Auto → On and saves the choice.
+- Share sheet and system surfaces: `prefillPrompt(text)` opens the card with
+  the text typed in (never sends), `consumeSharedText()` returns the last
+  ACTION_SEND text once, `getMemoryInfo()` returns
+  `{ totalRamMb, availRamMb, lowMemory }`
 - Screen reader and actions: `openAccessibilitySettings`, `pickBubbleImage`,
   `resetBubbleImage`, `setScreenActionsEnabled(enabled)`,
   `performScreenAction(kind, argsJson)`
@@ -426,6 +442,44 @@ setting with `src/floating/webSearchPrefs.ts`.
   `onCycleModel()` handles both, so no BD-ai change is needed beyond copying
   `OverlayQuickMenuView.kt` and `FloatingAssistantService.kt`.
 
+## 5b. Copy `src/personas/` (optional persona presets)
+
+`src/personas/` is standalone: pure TypeScript, no npm packages, and zero
+imports from `src/floating/`. Copy the whole folder:
+
+```
+src/personas/types.ts
+src/personas/presets.ts
+src/personas/personaStore.ts
+src/personas/index.ts
+```
+
+It ships three neutral built-ins (`default`, `concise`, `coder`) and lets the
+user add, rename and delete up to 12 of their own presets. Storage is injected:
+
+```ts
+import {
+  activeSystemPrompt,
+  addCustomPreset,
+  loadPersonaState,
+  savePersonaState,
+  type PersonaStorage,
+} from './personas';
+
+const storage: PersonaStorage = {
+  read: key => readValue(key), // BD-ai storage
+  write: (key, value) => writeValue(key, value),
+};
+
+let state = await loadPersonaState(storage);
+state = addCustomPreset(state, 'My style', 'Be very brief.');
+await savePersonaState(storage, state);
+const systemPrompt = activeSystemPrompt(state);
+```
+
+Applying a preset only changes `settings.systemPrompt`; API keys and provider
+profiles are untouched. The standalone app wires this in `App.tsx`.
+
 ## 6. Theme
 
 `src/floating/tokens.ts` already uses BD-ai's exact token names and values
@@ -435,6 +489,38 @@ TextView and chip in the Kotlin overlay sets an explicit `textColor` from
 `FloatingAssistantPalette`, so Dark Mode never falls back to black text. Link
 spans use `palette.primary`, which passes WCAG AA on `surface` in both themes.
 Keep `FloatingAssistantPalette.kt` in sync if BD-ai palette values change.
+
+## 6b. Permanent keystore signing (no more uninstalling)
+
+The release build uses a permanent keystore when these four GitHub Actions
+secrets exist. Without them it falls back to the debug key, so the build never
+breaks.
+
+| Secret | Value |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | the whole `bd-app.keystore` file, base64 encoded |
+| `ANDROID_KEYSTORE_PASSWORD` | the store password |
+| `ANDROID_KEY_ALIAS` | `bdapp` |
+| `ANDROID_KEY_PASSWORD` | the key password |
+
+How to make the key:
+
+1. Run the **Generate permanent keystore (run once)** workflow from the
+   Actions tab (manual `workflow_dispatch` only).
+2. Download the `bd-signing-key-once` artifact within one day. It holds
+   `keystore-base64.txt` and `credentials.txt`.
+3. Add the four secrets in Settings → Secrets and variables → Actions.
+4. Delete the artifact. Keep a private copy of the keystore: without it, a
+   future build cannot update the installed app.
+
+The workflow never prints a secret value. `build-apk.yml` decodes the key into
+`$RUNNER_TEMP/bd-app.keystore`, passes the four environment variables to
+Gradle, and deletes the temp file in an `if: always()` step.
+
+`android/app/build.gradle` reads `ANDROID_KEYSTORE_FILE`,
+`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`.
+`*.keystore`, `*.jks` and `keystore.properties` are gitignored (except
+`debug.keystore`).
 
 ## 7. Things to check in BD-ai after merging
 
@@ -451,5 +537,51 @@ Keep `FloatingAssistantPalette.kt` in sync if BD-ai palette values change.
   wiring is needed.
 - **Play/Pause** stops speech at the current position and Play restarts from
   the beginning unless your adapter implements pause.
-- The **Open App** button and the long-press **Settings** action both use the
+- The **Open App** button and the quick-menu **Settings** action both use the
   Android launcher intent for the package.
+
+## 8. Bubble gestures, notifications and system surfaces
+
+- **Single tap** opens or closes the card. **Double tap** opens
+  `OverlayQuickMenuView` (now with **Hide bubble**). **Press and hold** reads the
+  screen with the accessibility service and starts live speech recognition.
+- While holding, `OverlayCaptionView` shows a `#CC111318` pill under the status
+  bar with white `#FFFFFF` live words (`Listening… <words>`). On release the
+  pill disappears, the card opens and the spoken prompt plus screen text is
+  sent to the active provider.
+- **Hide bubble** removes only the bubble window. The foreground service and
+  its notification stay, with a **Show bubble** action. Tapping the notification
+  body restores the bubble at once.
+- Notification channel and IDs live in `FloatingAssistantNotifications.kt`:
+  channel `bd_floating_assistant_overlay`, IDs **4100–4199** (overlay uses
+  `4100`). This never collides with BD-ai's `4820` keep-alive service.
+  `Service.onTimeout(startId, fgsType)` tears the overlays down and calls
+  `stopSelf()`, so Android 15+ never leaves a ghost bubble.
+- Quick Settings tile: `.floating.system.FloatingAssistantTileService` in
+  `AndroidManifest.xml` with `BIND_QUICK_SETTINGS_TILE` and the
+  `android.service.quicksettings.action.QS_TILE` intent filter. When the bubble
+  runs, a tap stops it; when it is stopped, the tile calls
+  `startActivityAndCollapse(PendingIntent)` with `FLAG_IMMUTABLE` (API 34+) and
+  `unlockAndRun` when locked. Change `MainActivity` in the tile to BD-ai's
+  activity when merging.
+- Share sheet: `MainActivity` has an `ACTION_SEND` (`text/plain`) intent filter
+  and `launchMode="singleTask"`. `onCreate` and `onNewIntent` both call
+  `FloatingAssistantShared.set(text)` and then clear `intent.action`, so a
+  rotation or resume never replays the share. The app shows the text with four
+  quick chips (Summarize, Explain, Key points, Search web); a chip calls
+  `prefillPrompt()` and never sends silently. Add
+  `FLAG_GRANT_READ_URI_PERMISSION` if you forward `EXTRA_STREAM` yourself.
+- Card replies are cleaned with `FloatingReplyFormat` (no raw `**`, `###` or
+  backticks) and source chips are compact: `Sources (2): [1] example.com ·
+  [2] example.org`, where each chip is tappable. `src/web/webResearch.ts`
+  builds that one-line footer. The reply view scrolls to the first line of the
+  newest answer instead of the end.
+- Keyboard: the card listens for IME insets, moves itself above the keyboard
+  and shrinks the reply viewport, so the whole action bar stays tappable.
+- Stop is immediate: the host resolves the turn at once (`stopState.ts` keeps a
+  partial answer, otherwise fails with `Stopped.`), and the service has a 2.5 s
+  safety reset, so the header never stays on `Stopping…`.
+- Web search chip now cycles `Web: Off` → `Web: Auto` → `Web: On`. Auto is the
+  default: greetings and short chat turns skip the search, live-fact questions
+  (news, weather, prices, scores, current info) search. The rule lives in
+  `src/floating/webAuto.ts`.

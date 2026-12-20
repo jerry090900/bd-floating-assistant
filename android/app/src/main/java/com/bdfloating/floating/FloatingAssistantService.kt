@@ -3,7 +3,6 @@ package com.bdfloating.floating
 import android.Manifest
 import android.animation.ValueAnimator
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -62,16 +61,18 @@ class FloatingAssistantService :
     const val ACTION_SET_THEME = "com.bdfloating.floating.action.SET_THEME"
     const val ACTION_STOP_REPLY = "com.bdfloating.floating.action.STOP_REPLY"
     const val ACTION_NEW_CHAT = "com.bdfloating.floating.action.NEW_CHAT"
+    const val ACTION_SHOW_BUBBLE = "com.bdfloating.floating.action.SHOW_BUBBLE"
+    const val ACTION_START_FROM_TILE = "com.bdfloating.floating.action.START_FROM_TILE"
     const val EXTRA_THEME = "theme"
     const val EXTRA_MODEL = "model"
 
-    private const val CHANNEL_ID = "bd_floating_assistant"
-    private const val NOTIFICATION_ID = 4201
     private const val NOTIFY_THROTTLE_MS = 400L
+    private const val STOP_SAFETY_MS = 2500L
 
     const val PREFS_NAME = "bd_floating_assistant_prefs"
     const val KEY_SCREEN_ACTIONS = "screen_actions_enabled"
     const val KEY_WEB_SEARCH = "web_search_enabled"
+    const val KEY_WEB_SEARCH_MODE = "web_search_mode"
 
     @Volatile
     var instance: FloatingAssistantService? = null
@@ -102,6 +103,9 @@ class FloatingAssistantService :
   private var dismissParams: WindowManager.LayoutParams? = null
   private var quickMenuView: OverlayQuickMenuView? = null
   private var quickMenuShown = false
+  private var captionView: OverlayCaptionView? = null
+  private var captionParams: WindowManager.LayoutParams? = null
+  private var bubbleHidden = false
 
   private var cardShown = false
   private var foregroundStarted = false
@@ -130,6 +134,24 @@ class FloatingAssistantService :
   private var tts: FloatingAssistantTts? = null
   private var voiceInput: FloatingAssistantVoiceInput? = null
   private var voiceListening = false
+
+  // Press-and-hold capture: live voice words + screen text.
+  private var holdActive = false
+  private var holdTranscript = ""
+  private var holdScreenContext = ""
+
+  private val stopSafetyRunnable = Runnable {
+    if (isGenerating) {
+      isGenerating = false
+      pendingPrompt = null
+      liveReply = ""
+      cardView?.setGenerating(false)
+      cardView?.setReplyText(buildTranscriptText())
+      cardView?.setStatus("Stopped.", false)
+      setBubbleStateInternal("idle")
+      updateNotification()
+    }
+  }
 
   private val ttsEvents = object : FloatingAssistantTts.Events {
     override fun onProgress(
@@ -178,6 +200,18 @@ class FloatingAssistantService :
 
   override fun onBind(intent: Intent?): IBinder? = null
 
+  /**
+   * Android 15+ calls this when the foreground service runs too long.
+   * Tear the overlays down instead of leaving a ghost bubble.
+   */
+  override fun onTimeout(startId: Int, fgsType: Int) {
+    if (instance === this) {
+      stopOverlayAndSelf(emitClose = true)
+    } else {
+      stopSelf(startId)
+    }
+  }
+
   override fun onCreate() {
     super.onCreate()
     instance = this
@@ -192,6 +226,8 @@ class FloatingAssistantService :
     }
     runCatching { application.unregisterComponentCallbacks(configCallbacks) }
     voiceListening = false
+    holdActive = false
+    hideCaption()
     voiceInput?.destroy()
     voiceInput = null
     tts?.shutdown()
@@ -231,8 +267,11 @@ class FloatingAssistantService :
       }
 
       ACTION_STOP_REPLY -> {
-        cardView?.setStatus("Stopping…", false)
-        emitEvent(FloatingAssistantEvents.STOP, Arguments.createMap())
+        requestStopFromCard()
+      }
+
+      ACTION_SHOW_BUBBLE -> {
+        showBubbleFromNotification()
       }
 
       ACTION_NEW_CHAT -> {
@@ -256,18 +295,7 @@ class FloatingAssistantService :
   // ---------------------------------------------------------------------------
 
   private fun createNotificationChannel() {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      val channel = NotificationChannel(
-        CHANNEL_ID,
-        "Floating assistant",
-        NotificationManager.IMPORTANCE_LOW,
-      ).apply {
-        description = "Keeps the floating assistant bubble active."
-        setShowBadge(false)
-      }
-      val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-      manager.createNotificationChannel(channel)
-    }
+    FloatingAssistantNotifications.createChannel(this)
   }
 
   private fun startForegroundSafely(): Boolean {
@@ -278,7 +306,12 @@ class FloatingAssistantService :
       } else {
         0
       }
-      ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+      ServiceCompat.startForeground(
+        this,
+        FloatingAssistantNotifications.ID_OVERLAY,
+        notification,
+        type,
+      )
       foregroundStarted = true
       true
     } catch (_: Throwable) {
@@ -303,7 +336,10 @@ class FloatingAssistantService :
 
   private fun buildNotification(): Notification {
     val statusText = notificationStatusText()
-    val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+    val builder = NotificationCompat.Builder(
+      this,
+      FloatingAssistantNotifications.CHANNEL_ID,
+    )
       .setSmallIcon(R.drawable.ic_floating_notification)
       .setContentTitle(FloatingNotifyText.title(null, "BD Assistant"))
       .setContentText(statusText)
@@ -313,7 +349,16 @@ class FloatingAssistantService :
       .setOnlyAlertOnce(true)
       .setShowWhen(false)
 
-    val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+    if (bubbleHidden) {
+      // The notification body restores the hidden bubble at once.
+      builder.setContentIntent(servicePendingIntent(ACTION_SHOW_BUBBLE, requestCode = 4))
+      builder.addAction(
+        0,
+        "Show bubble",
+        servicePendingIntent(ACTION_SHOW_BUBBLE, requestCode = 4),
+      )
+    }
+    val launchIntent = if (bubbleHidden) null else packageManager.getLaunchIntentForPackage(packageName)
     if (launchIntent != null) {
       launchIntent.addFlags(
         Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT,
@@ -379,7 +424,7 @@ class FloatingAssistantService :
     notifyThrottle.posted(notificationStatusText(), SystemClock.elapsedRealtime())
     runCatching {
       val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-      manager.notify(NOTIFICATION_ID, buildNotification())
+      manager.notify(FloatingAssistantNotifications.ID_OVERLAY, buildNotification())
     }
   }
 
@@ -493,8 +538,35 @@ class FloatingAssistantService :
     toggleCard()
   }
 
-  override fun onBubbleLongPress() {
+  /** Double tap opens the quick actions menu (it holds the Hide button). */
+  override fun onBubbleDoubleTap() {
+    if (quickMenuShown) {
+      hideQuickMenu()
+      return
+    }
     showQuickMenu()
+  }
+
+  /** Press and hold: read the screen and start live voice captions. */
+  override fun onBubbleHoldStart() {
+    hideQuickMenu()
+    startHoldCapture()
+  }
+
+  override fun onBubbleHoldEnd() {
+    finishHoldCapture(send = true)
+  }
+
+  override fun onBubbleHoldCancel() {
+    finishHoldCapture(send = false)
+  }
+
+  private fun requestStopFromCard() {
+    cardView?.setStatus("Stopping…", false)
+    emitEvent(FloatingAssistantEvents.STOP, Arguments.createMap())
+    // If JS cannot answer, the card still returns to Ready by itself.
+    mainHandler.removeCallbacks(stopSafetyRunnable)
+    mainHandler.postDelayed(stopSafetyRunnable, STOP_SAFETY_MS)
   }
 
   override fun onBubbleDragStart(rawX: Float, rawY: Float) {
@@ -747,8 +819,12 @@ class FloatingAssistantService :
 
   override fun onStop() {
     hideQuickMenu()
-    cardView?.setStatus("Stopping…", false)
-    emitEvent(FloatingAssistantEvents.STOP, Arguments.createMap())
+    requestStopFromCard()
+  }
+
+  override fun onHideBubble() {
+    hideQuickMenu()
+    hideBubble()
   }
 
   override fun onSettings() {
@@ -758,6 +834,49 @@ class FloatingAssistantService :
 
   override fun onDismiss() {
     hideQuickMenu()
+  }
+
+  // ---------------------------------------------------------------------------
+  // Hide / show the bubble (notification keeps the session alive)
+  // ---------------------------------------------------------------------------
+
+  /** Remove the bubble window only. The foreground service and notification stay. */
+  private fun hideBubble() {
+    if (bubbleHidden) {
+      return
+    }
+    hideQuickMenu()
+    hideCardWindow()
+    removeDismissTarget()
+    hideCaption()
+    val bubble = bubbleView
+    if (bubble != null) {
+      bubble.animate().cancel()
+      bubble.listener = null
+      runCatching { windowManager.removeView(bubble) }
+    }
+    bubbleView = null
+    bubbleParams = null
+    bubbleHidden = true
+    updateNotification()
+  }
+
+  /** Restore the bubble from the notification body or its Show bubble action. */
+  private fun showBubbleFromNotification() {
+    if (!bubbleHidden && bubbleView != null) {
+      return
+    }
+    bubbleHidden = false
+    if (!ensureOverlayViews()) {
+      emitEvent(
+        FloatingAssistantEvents.OPEN_APP,
+        Arguments.createMap(),
+      )
+      return
+    }
+    updatePalette()
+    snapBubble(animate = false)
+    updateNotification()
   }
 
   // ---------------------------------------------------------------------------
@@ -829,11 +948,10 @@ class FloatingAssistantService :
     val view = cardView ?: OverlayAssistantCardView(this, palette, this).also {
       cardView = it
     }
-    webSearchEnabled = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-      .getBoolean(KEY_WEB_SEARCH, webSearchEnabled)
+    webSearchMode = readWebSearchMode()
     view.applyPalette(palette)
     view.setModelLabel(modelLabel)
-    view.setWebSearchEnabled(webSearchEnabled)
+    view.setWebSearchMode(webSearchMode)
     view.setGenerating(isGenerating)
     view.setListening(voiceListening)
     view.setCharacterState(characterState)
@@ -849,6 +967,16 @@ class FloatingAssistantService :
       } else {
         false
       }
+    }
+    // Keep the horizontal action bar above the keyboard.
+    view.setOnApplyWindowInsetsListener { _, insets ->
+      val imeBottom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        insets.getInsets(WindowInsets.Type.ime()).bottom
+      } else {
+        0
+      }
+      mainHandler.post { applyImeShift(imeBottom) }
+      insets
     }
 
     val params = cardLayoutParams(screenBounds())
@@ -904,6 +1032,39 @@ class FloatingAssistantService :
       removeDismissTarget()
       showDismissTarget()
     }
+
+    captionParams?.let { params ->
+      params.y = screenBounds().topInset + dp(10)
+      captionView?.let { updateViewLayoutSafely(it, params) }
+    }
+  }
+
+  /** Move the card above the IME and shrink the reply viewport to fit. */
+  private fun applyImeShift(imeBottom: Int) {
+    if (!cardShown) {
+      return
+    }
+    val view = cardView ?: return
+    val params = cardParams ?: return
+    val bounds = screenBounds()
+    val baseY = bounds.topInset + dp(10)
+    view.setReplyHeightPx(
+      if (imeBottom > 0) {
+        (bounds.height * 0.18f).toInt()
+      } else {
+        (bounds.height * 0.34f).toInt()
+      },
+    )
+    val height = view.height
+    val targetY = if (imeBottom > 0 && height > 0) {
+      (bounds.height - imeBottom - height - dp(8)).coerceAtLeast(bounds.topInset + dp(4))
+    } else {
+      baseY
+    }
+    if (params.y != targetY) {
+      params.y = targetY
+      updateViewLayoutSafely(view, params)
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -919,6 +1080,7 @@ class FloatingAssistantService :
     if (clean.isEmpty()) {
       return
     }
+    mainHandler.removeCallbacks(stopSafetyRunnable)
     if (isGenerating) {
       emitEvent(FloatingAssistantEvents.STOP, Arguments.createMap())
     }
@@ -947,8 +1109,7 @@ class FloatingAssistantService :
   }
 
   override fun onStopGenerating() {
-    cardView?.setStatus("Stopping…", false)
-    emitEvent(FloatingAssistantEvents.STOP, Arguments.createMap())
+    requestStopFromCard()
   }
 
   override fun onPlayPause() {
@@ -983,6 +1144,7 @@ class FloatingAssistantService :
   }
 
   private fun clearTranscriptState() {
+    mainHandler.removeCallbacks(stopSafetyRunnable)
     activeRequestId = ""
     pendingPrompt = null
     liveReply = ""
@@ -1301,6 +1463,151 @@ class FloatingAssistantService :
   }
 
   // ---------------------------------------------------------------------------
+  // Press-and-hold: live voice + screen caption pill
+  // ---------------------------------------------------------------------------
+
+  private fun startHoldCapture() {
+    if (holdActive) {
+      return
+    }
+    holdActive = true
+    holdTranscript = ""
+    holdScreenContext = ""
+    stopTtsQuietly()
+    showCaptionPill()
+    captionView?.showWords("")
+    readScreenForHold()
+
+    if (
+      ContextCompat.checkSelfPermission(
+        this,
+        Manifest.permission.RECORD_AUDIO,
+      ) != PackageManager.PERMISSION_GRANTED
+    ) {
+      captionView?.showHint(
+        "Reading screen. Allow Microphone in the app, then hold again to talk.",
+      )
+      return
+    }
+    val controller = voiceInput ?: FloatingAssistantVoiceInput(this).also {
+      voiceInput = it
+    }
+    if (!controller.isAvailable()) {
+      captionView?.showHint("Speech recognition is not available on this device.")
+      return
+    }
+    voiceListening = true
+    controller.start(object : FloatingAssistantVoiceInput.Callback {
+      override fun onPartial(text: String) {
+        if (!holdActive) {
+          return
+        }
+        holdTranscript = text
+        captionView?.showWords(text)
+      }
+
+      override fun onResult(text: String) {
+        if (!holdActive) {
+          return
+        }
+        holdTranscript = text
+        captionView?.showWords(text)
+      }
+
+      override fun onError(message: String) {
+        if (!holdActive) {
+          return
+        }
+        voiceListening = false
+        captionView?.showHint(message)
+      }
+    })
+  }
+
+  /** Read the underlying app window once, without touching the card. */
+  private fun readScreenForHold() {
+    val service = FloatingAssistantAccessibilityService.instance ?: return
+    val compressed = runCatching { service.readScreen() }.getOrNull() ?: return
+    if (compressed.blocked) {
+      return
+    }
+    holdScreenContext = FloatingScreenCompressor.formatScreenContext(compressed.text)
+  }
+
+  private fun finishHoldCapture(send: Boolean) {
+    if (!holdActive) {
+      return
+    }
+    holdActive = false
+    voiceListening = false
+    voiceInput?.stop()
+    hideCaption()
+    val spoken = holdTranscript.trim()
+    val capturedContext = holdScreenContext
+    holdTranscript = ""
+    holdScreenContext = ""
+    if (!send) {
+      return
+    }
+    if (bubbleHidden) {
+      showBubbleFromNotification()
+    }
+    showCard()
+    screenContext = capturedContext
+    if (spoken.isEmpty()) {
+      cardView?.setStatus(
+        if (capturedContext.isNotEmpty()) {
+          "Read the screen. Hold the bubble and speak to ask about it."
+        } else {
+          "I did not catch that. Hold the bubble and speak."
+        },
+        true,
+      )
+      return
+    }
+    cardView?.setInputText("")
+    startAsk(spoken)
+  }
+
+  private fun showCaptionPill() {
+    if (captionView != null) {
+      return
+    }
+    val bounds = screenBounds()
+    val width = minOf(bounds.width - dp(24), dp(420)).coerceAtLeast(dp(180))
+    val view = OverlayCaptionView(this)
+    val params = WindowManager.LayoutParams(
+      width,
+      WindowManager.LayoutParams.WRAP_CONTENT,
+      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+      PixelFormat.TRANSLUCENT,
+    ).apply {
+      gravity = Gravity.TOP or Gravity.START
+      x = ((bounds.width - width) / 2).coerceAtLeast(0)
+      y = bounds.topInset + dp(10)
+    }
+    try {
+      windowManager.addView(view, params)
+    } catch (_: Throwable) {
+      return
+    }
+    captionView = view
+    captionParams = params
+  }
+
+  private fun hideCaption() {
+    val view = captionView
+    captionView = null
+    captionParams = null
+    if (view != null) {
+      runCatching { windowManager.removeView(view) }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // Calls from JavaScript (through FloatingAssistantModule)
   // ---------------------------------------------------------------------------
 
@@ -1317,6 +1624,7 @@ class FloatingAssistantService :
     if (requestId != activeRequestId) {
       return
     }
+    mainHandler.removeCallbacks(stopSafetyRunnable)
     val clean = reply.trim()
     val prompt = pendingPrompt
     if (prompt != null) {
@@ -1337,6 +1645,7 @@ class FloatingAssistantService :
     if (requestId != activeRequestId) {
       return
     }
+    mainHandler.removeCallbacks(stopSafetyRunnable)
     val text = message.trim().ifEmpty { "Something went wrong." }
     val prompt = pendingPrompt
     if (prompt != null) {
@@ -1402,38 +1711,62 @@ class FloatingAssistantService :
     cardView?.setStatus(message, isError)
   }
 
-  /** Web search state, flipped by the card chip or set by the host app. */
-  private var webSearchEnabled = false
+  /** Web search mode: "off", "auto" or "on". Auto is the default. */
+  private var webSearchMode = "auto"
 
+  private fun normalizeWebMode(mode: String?): String = when (mode?.lowercase()?.trim()) {
+    "on" -> "on"
+    "off" -> "off"
+    else -> "auto"
+  }
+
+  private fun readWebSearchMode(): String {
+    val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val stored = prefs.getString(KEY_WEB_SEARCH_MODE, null)
+    if (stored == null) {
+      // Older builds stored a boolean only.
+      return if (prefs.getBoolean(KEY_WEB_SEARCH, false)) "on" else "auto"
+    }
+    return normalizeWebMode(stored)
+  }
+
+  /** Chip cycle: Off -> Auto -> On -> Off. */
   override fun onToggleWebSearch() {
-    webSearchEnabled = !webSearchEnabled
-    persistWebSearchEnabled(webSearchEnabled)
-    cardView?.setWebSearchEnabled(webSearchEnabled)
-    cardView?.setStatus(
-      if (webSearchEnabled) {
-        "Web search on. The next answer can cite [1], [2]."
-      } else {
-        "Web search off."
-      },
-      false,
-    )
+    val next = when (webSearchMode) {
+      "off" -> "auto"
+      "auto" -> "on"
+      else -> "off"
+    }
+    applyWebSearchMode(next, announce = true)
     emitEvent(
       FloatingAssistantEvents.TOGGLE_WEB_SEARCH,
-      Arguments.createMap().apply { putBoolean("enabled", webSearchEnabled) },
+      Arguments.createMap().apply {
+        putString("mode", webSearchMode)
+        putBoolean("enabled", webSearchMode != "off")
+      },
     )
   }
 
-  fun setWebSearchEnabledFromHost(enabled: Boolean) {
-    webSearchEnabled = enabled
-    persistWebSearchEnabled(enabled)
-    cardView?.setWebSearchEnabled(enabled)
+  fun setWebSearchModeFromHost(mode: String?) {
+    applyWebSearchMode(normalizeWebMode(mode), announce = false)
   }
 
-  private fun persistWebSearchEnabled(enabled: Boolean) {
+  private fun applyWebSearchMode(mode: String, announce: Boolean) {
+    webSearchMode = normalizeWebMode(mode)
     getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
       .edit()
-      .putBoolean(KEY_WEB_SEARCH, enabled)
+      .putString(KEY_WEB_SEARCH_MODE, webSearchMode)
+      .putBoolean(KEY_WEB_SEARCH, webSearchMode == "on")
       .apply()
+    cardView?.setWebSearchMode(webSearchMode)
+    if (announce) {
+      val label = when (webSearchMode) {
+        "on" -> "On"
+        "off" -> "Off"
+        else -> "Auto"
+      }
+      cardView?.setStatus("Web: $label. The next answer can cite [1], [2].", false)
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1566,10 +1899,31 @@ class FloatingAssistantService :
     if (clean.isEmpty()) {
       return
     }
+    if (bubbleHidden) {
+      showBubbleFromNotification()
+    }
     if (!cardShown) {
       showCard()
     }
     startAsk(clean)
+  }
+
+  /** Open the card with the text typed in. Nothing is sent until the user taps Send. */
+  fun prefillPromptFromHost(prompt: String) {
+    val clean = prompt.trim()
+    if (clean.isEmpty()) {
+      return
+    }
+    mainHandler.post {
+      if (bubbleHidden) {
+        showBubbleFromNotification()
+      }
+      if (!cardShown) {
+        showCard()
+      }
+      cardView?.setInputText(clean)
+      cardView?.setStatus("Shared text ready. Edit it, then tap Send.", false)
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1592,6 +1946,7 @@ class FloatingAssistantService :
     snapAnimator = null
     hideQuickMenu()
     removeDismissTarget()
+    hideCaption()
     hideCardWindow()
     val bubble = bubbleView
     if (bubble != null) {
@@ -1607,7 +1962,9 @@ class FloatingAssistantService :
     if (emitClose) {
       emitEvent(FloatingAssistantEvents.CLOSE, Arguments.createMap())
     }
+    mainHandler.removeCallbacks(stopSafetyRunnable)
     voiceListening = false
+    holdActive = false
     voiceInput?.stop()
     tts?.stop()
     removeAllOverlayViews()

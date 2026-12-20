@@ -1,4 +1,5 @@
 import { DeviceEventEmitter, NativeModules } from 'react-native';
+import type { MemoryInfo } from './memoryFormat';
 import type {
   FloatingOverlayStatus,
   FloatingPlaybackProgress,
@@ -55,6 +56,10 @@ export interface FloatingAssistantNativeModule {
   setScreenActionsEnabled(enabled: boolean): void;
   performScreenAction(kind: string, argsJson?: string): void;
   setWebSearchEnabled(enabled: boolean): void;
+  setWebSearchMode(mode: string): void;
+  prefillPrompt(prompt: string): void;
+  getMemoryInfo(): Promise<MemoryInfo>;
+  consumeSharedText(): Promise<string | null>;
 }
 
 export const FLOATING_EVENTS = {
@@ -76,6 +81,8 @@ export const FLOATING_EVENTS = {
   speechDone: 'FloatingAssistantSpeechDone',
   speechError: 'FloatingAssistantSpeechError',
   toggleWebSearch: 'FloatingAssistantToggleWebSearch',
+  /** A text/plain share arrived while the app was open. */
+  share: 'FloatingAssistantShare',
   voiceState: 'FloatingAssistantVoiceState',
   voiceResult: 'FloatingAssistantVoiceResult',
   voiceError: 'FloatingAssistantVoiceError',
@@ -371,6 +378,41 @@ export const floatingBridge = {
 
   setWebSearchEnabled(enabled: boolean): void {
     getNative()?.setWebSearchEnabled(enabled);
+  },
+
+  setWebSearchMode(mode: string): void {
+    getNative()?.setWebSearchMode(mode);
+  },
+
+  /** Open the floating card with the text typed in, without sending it. */
+  prefillPrompt(prompt: string): void {
+    getNative()?.prefillPrompt(prompt);
+  },
+
+  async getMemoryInfo(): Promise<MemoryInfo> {
+    const native = getNative();
+    if (!native) {
+      return { totalRamMb: 0, availRamMb: 0, lowMemory: false };
+    }
+    try {
+      return await native.getMemoryInfo();
+    } catch {
+      return { totalRamMb: 0, availRamMb: 0, lowMemory: false };
+    }
+  },
+
+  /** Read and clear the last ACTION_SEND text. */
+  async consumeSharedText(): Promise<string | null> {
+    const native = getNative();
+    if (!native) {
+      return null;
+    }
+    try {
+      const value = await native.consumeSharedText();
+      return typeof value === 'string' && value.trim() ? value : null;
+    } catch {
+      return null;
+    }
   },
 };
 

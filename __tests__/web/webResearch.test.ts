@@ -103,13 +103,14 @@ describe('grounded prompt and sources footer', () => {
     expect(block).not.toContain('Page text:');
   });
 
-  test('footer lists tappable URLs under the reply', () => {
+  test('footer is one compact chip line, not a URL dump', () => {
     const footer = formatSourcesFooter([
       { index: 1, title: 'A', url: 'https://a.example/x' },
+      { index: 2, title: 'B', url: 'https://b.example/y' },
     ]);
-    expect(footer).toContain('Sources');
-    expect(footer).toContain('[1] A');
-    expect(footer).toContain('https://a.example/x');
+    expect(footer).toBe(
+      '\n\nSources (2): [1](https://a.example/x) \u00b7 [2](https://b.example/y)',
+    );
     expect(formatSourcesFooter([])).toBe('');
   });
 });

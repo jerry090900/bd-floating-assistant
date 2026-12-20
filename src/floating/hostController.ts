@@ -34,11 +34,17 @@ import {
   persistSettings,
 } from './storage';
 import {
+  DEFAULT_WEB_SEARCH_PREFS,
+  isWebSearchMode,
   loadWebSearchPrefs,
+  nextWebMode,
   normalizeWebSearchPrefs,
   persistWebSearchPrefs,
+  webModeLabel,
   type WebSearchPrefs,
 } from './webSearchPrefs';
+import { shouldSearchWeb } from './webAuto';
+import { resolveStopOutcome } from './stopState';
 import { runFloatingWebResearch } from './webSearch';
 import type {
   FloatingAskChunkListener,
@@ -117,9 +123,11 @@ export function connectFloatingHost(
   let speakingRequestId: string | null = null;
   let activeAskId: string | null = null;
   let speaking = false;
-  // Web search is off until the saved setting says otherwise.
-  let webPrefs: WebSearchPrefs = { enabled: false, maxPages: 2 };
+  // Web search mode is Auto until the saved setting says otherwise.
+  let webPrefs: WebSearchPrefs = { ...DEFAULT_WEB_SEARCH_PREFS };
   let webAbort: AbortController | null = null;
+  // Latest streamed text, so Stop can keep the partial answer.
+  let lastAccumulated = '';
 
   const setBubbleState = (
     state: 'idle' | 'thinking' | 'speaking' | 'searching',
@@ -215,37 +223,33 @@ export function connectFloatingHost(
     .then(prefs => {
       webPrefs = prefs;
       if (isFloatingNativeAvailable()) {
-        floatingBridge.setWebSearchEnabled(prefs.enabled);
+        floatingBridge.setWebSearchMode(prefs.mode);
       }
     })
     .catch(() => undefined);
 
-  // The Web chip in the floating card asks the host to flip the setting.
+  // The Web chip cycles Off -> Auto -> On and asks the host to save it.
   subscriptions.push(
-    addFloatingEventListener<{ enabled?: boolean }>(
+    addFloatingEventListener<{ enabled?: boolean; mode?: string }>(
       FLOATING_EVENTS.toggleWebSearch,
       event => {
-        const next = normalizeWebSearchPrefs({
-          ...webPrefs,
-          enabled:
-            typeof event?.enabled === 'boolean'
-              ? event.enabled
-              : !webPrefs.enabled,
-        });
+        const requested = event?.mode;
+        const mode = isWebSearchMode(requested)
+          ? requested
+          : typeof event?.enabled === 'boolean'
+            ? event.enabled
+              ? 'on'
+              : 'off'
+            : nextWebMode(webPrefs.mode);
+        const next = normalizeWebSearchPrefs({ ...webPrefs, mode });
         webPrefs = next;
         persistWebSearchPrefs(next).catch(() => undefined);
+        const label = `Web: ${webModeLabel(next.mode)}.`;
         if (isFloatingNativeAvailable()) {
-          floatingBridge.setWebSearchEnabled(next.enabled);
-          floatingBridge.showStatus(
-            next.enabled
-              ? `Web search on. Reads ${next.maxPages} page(s).`
-              : 'Web search off.',
-            false,
-          );
+          floatingBridge.setWebSearchMode(next.mode);
+          floatingBridge.showStatus(label, false);
         }
-        store.getState().setStatusMessage(
-          next.enabled ? 'Web search on.' : 'Web search off.',
-        );
+        store.getState().setStatusMessage(label);
       },
     ),
   );
@@ -294,11 +298,13 @@ export function connectFloatingHost(
 
         let accumulated = '';
         let sourceFooter = '';
+        lastAccumulated = '';
         const onChunk: FloatingAskChunkListener = chunk => {
           if (activeAskId !== requestId || !chunk) {
             return;
           }
           accumulated += chunk;
+          lastAccumulated = accumulated;
           store.getState().appendStreamChunk(accumulated);
           if (isFloatingNativeAvailable()) {
             floatingBridge.sendStreamChunk(requestId, accumulated);
@@ -307,7 +313,8 @@ export function connectFloatingHost(
 
         const askWithWeb = async (): Promise<string> => {
           let groundedPrompt = systemPrompt;
-          if (webPrefs.enabled && activeAskId === requestId) {
+          // Auto skips greetings and searches only live-fact questions.
+          if (shouldSearchWeb(prompt, webPrefs.mode) && activeAskId === requestId) {
             setBubbleState('searching');
             showStatus('Searching web…');
             try {
@@ -453,12 +460,32 @@ export function connectFloatingHost(
           // Ignore abort failures.
         }
         webAbort = null;
-        if (activeAskId) {
-          if (typeof adapter.onStopAsk === 'function') {
-            adapter.onStopAsk();
-          } else {
-            adapter.onStop();
+        const stoppedId = activeAskId;
+        if (!stoppedId) {
+          return;
+        }
+        activeAskId = null;
+        if (typeof adapter.onStopAsk === 'function') {
+          adapter.onStopAsk();
+        } else {
+          adapter.onStop();
+        }
+        // Always resolve at once: the card never stays on "Stopping…".
+        const outcome = resolveStopOutcome(lastAccumulated);
+        lastAccumulated = '';
+        setBubbleState('idle');
+        store.getState().setStatusMessage(outcome.message);
+        if (outcome.kind === 'partial') {
+          store.getState().completeAsk(outcome.reply);
+          persistHistory(store.getState().messages).catch(() => undefined);
+          if (isFloatingNativeAvailable()) {
+            floatingBridge.sendReply(stoppedId, outcome.reply);
           }
+          return;
+        }
+        store.getState().failAsk(outcome.message);
+        if (isFloatingNativeAvailable()) {
+          floatingBridge.sendAskFailed(stoppedId, outcome.message);
         }
       },
     ),

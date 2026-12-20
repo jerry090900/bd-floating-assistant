@@ -9,6 +9,8 @@ local.properties
 .cxx/
 .kotlin/
 *.keystore
+*.jks
+keystore.properties
 !debug.keystore
 
 # Node

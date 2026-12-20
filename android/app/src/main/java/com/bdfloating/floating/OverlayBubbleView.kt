@@ -9,6 +9,7 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.os.SystemClock
 import android.util.TypedValue
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -21,14 +22,20 @@ import kotlin.math.hypot
  * Draggable circular bubble. The service owns the window; this view only reports
  * touches so WindowManager position updates stay in one place.
  *
- * Tap = open/close card, drag = move (service handles snap + dismiss target),
- * long press = quick actions menu.
+ * Gestures, coordinated here so they never fight:
+ * - single tap: open/close the expanded card
+ * - double tap: quick actions menu (includes Hide)
+ * - press and hold: live voice + screen caption, release sends the prompt
+ * - drag: move (service handles snap + dismiss target)
  */
 class OverlayBubbleView(context: Context) : View(context) {
 
   interface Listener {
     fun onBubbleTap()
-    fun onBubbleLongPress()
+    fun onBubbleDoubleTap()
+    fun onBubbleHoldStart()
+    fun onBubbleHoldEnd()
+    fun onBubbleHoldCancel()
     fun onBubbleDragStart(rawX: Float, rawY: Float)
     fun onBubbleDragMove(rawX: Float, rawY: Float)
     fun onBubbleDragEnd(rawX: Float, rawY: Float)
@@ -82,6 +89,8 @@ class OverlayBubbleView(context: Context) : View(context) {
   private var avatarBitmap: Bitmap? = null
   private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
   private val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
+  private val doubleTapTimeout = ViewConfiguration.getDoubleTapTimeout().toLong()
+  private val doubleTapSlop = dp(28).toFloat()
   private val textBounds = Rect()
 
   private var downRawX = 0f
@@ -91,15 +100,26 @@ class OverlayBubbleView(context: Context) : View(context) {
   private var isDown = false
   private var dragging = false
   private var pressed = false
-  private var longPressed = false
+  private var holding = false
+  private var doubleTapCandidate = false
+  private var lastTapUpAt = 0L
 
-  private val longPressRunnable = Runnable {
-    if (isDown && !dragging && !longPressed) {
-      longPressed = true
+  private val holdRunnable = Runnable {
+    if (isDown && !dragging && !holding) {
+      holding = true
       pressed = false
       invalidate()
       performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-      listener?.onBubbleLongPress()
+      listener?.onBubbleHoldStart()
+    }
+  }
+
+  // A single tap waits one double-tap window, so a double tap never toggles
+  // the card first.
+  private val singleTapRunnable = Runnable {
+    if (!holding) {
+      lastTapUpAt = 0L
+      listener?.onBubbleTap()
     }
   }
 
@@ -108,7 +128,7 @@ class OverlayBubbleView(context: Context) : View(context) {
     isFocusable = false
     refreshAvatar()
     contentDescription =
-      "BD Assistant floating bubble. Tap to open, drag to move, long press for actions."
+      "BD Assistant floating bubble. Tap to open, double tap for actions, hold to talk."
     elevation = dp(8).toFloat()
     outlineProvider = object : ViewOutlineProvider() {
       override fun getOutline(view: View, outline: android.graphics.Outline) {
@@ -220,14 +240,24 @@ class OverlayBubbleView(context: Context) : View(context) {
         isDown = true
         dragging = false
         pressed = true
-        longPressed = false
+        holding = false
+        val now = SystemClock.uptimeMillis()
+        doubleTapCandidate =
+          now - lastTapUpAt in 1..doubleTapTimeout &&
+            hypot(
+              (event.rawX - lastRawX).toDouble(),
+              (event.rawY - lastRawY).toDouble(),
+            ) <= doubleTapSlop
+        if (doubleTapCandidate) {
+          removeCallbacks(singleTapRunnable)
+        }
         downRawX = event.rawX
         downRawY = event.rawY
         lastRawX = event.rawX
         lastRawY = event.rawY
         invalidate()
-        removeCallbacks(longPressRunnable)
-        postDelayed(longPressRunnable, longPressTimeout)
+        removeCallbacks(holdRunnable)
+        postDelayed(holdRunnable, longPressTimeout)
         return true
       }
 
@@ -240,7 +270,14 @@ class OverlayBubbleView(context: Context) : View(context) {
         if (!dragging && hypot(dx.toDouble(), dy.toDouble()) > touchSlop) {
           dragging = true
           pressed = false
-          removeCallbacks(longPressRunnable)
+          doubleTapCandidate = false
+          removeCallbacks(holdRunnable)
+          removeCallbacks(singleTapRunnable)
+          if (holding) {
+            holding = false
+            invalidate()
+            listener?.onBubbleHoldCancel()
+          }
           listener?.onBubbleDragStart(event.rawX, event.rawY)
         }
         if (dragging) {
@@ -258,15 +295,29 @@ class OverlayBubbleView(context: Context) : View(context) {
         isDown = false
         pressed = false
         invalidate()
-        removeCallbacks(longPressRunnable)
+        removeCallbacks(holdRunnable)
         val wasDragging = dragging
-        val wasLongPress = longPressed
+        val wasHolding = holding
+        val wasDoubleTap = doubleTapCandidate
         dragging = false
-        longPressed = false
+        holding = false
+        doubleTapCandidate = false
         if (wasDragging) {
+          lastTapUpAt = 0L
           listener?.onBubbleDragEnd(event.rawX, event.rawY)
-        } else if (!wasLongPress) {
-          performClick()
+        } else if (wasHolding) {
+          lastTapUpAt = 0L
+          listener?.onBubbleHoldEnd()
+        } else if (wasDoubleTap) {
+          lastTapUpAt = 0L
+          performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+          listener?.onBubbleDoubleTap()
+        } else {
+          lastRawX = event.rawX
+          lastRawY = event.rawY
+          lastTapUpAt = SystemClock.uptimeMillis()
+          removeCallbacks(singleTapRunnable)
+          postDelayed(singleTapRunnable, doubleTapTimeout)
         }
         return true
       }
@@ -274,14 +325,20 @@ class OverlayBubbleView(context: Context) : View(context) {
       MotionEvent.ACTION_CANCEL -> {
         if (isDown) {
           val wasDragging = dragging
+          val wasHolding = holding
           isDown = false
           dragging = false
           pressed = false
-          longPressed = false
-          removeCallbacks(longPressRunnable)
+          holding = false
+          doubleTapCandidate = false
+          lastTapUpAt = 0L
+          removeCallbacks(holdRunnable)
+          removeCallbacks(singleTapRunnable)
           invalidate()
           if (wasDragging) {
             listener?.onBubbleDragEnd(lastRawX, lastRawY)
+          } else if (wasHolding) {
+            listener?.onBubbleHoldCancel()
           }
         }
         return true

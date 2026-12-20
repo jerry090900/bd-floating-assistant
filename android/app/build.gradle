@@ -21,6 +21,25 @@ def enableProguardInReleaseBuilds = false
  */
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 
+/**
+ * Permanent signing (optional).
+ *
+ * When all four environment variables are set and the keystore file exists,
+ * the release APK is signed with that permanent key, so a new build installs
+ * over the old app without uninstalling. Otherwise the build falls back to the
+ * default debug key and still works for a first install.
+ */
+def releaseKeystoreFile = System.getenv("ANDROID_KEYSTORE_FILE")
+def releaseKeystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+def releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS")
+def releaseKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+def hasReleaseKeystore =
+    releaseKeystoreFile != null && !releaseKeystoreFile.trim().isEmpty() &&
+    releaseKeystorePassword != null && !releaseKeystorePassword.isEmpty() &&
+    releaseKeyAlias != null && !releaseKeyAlias.isEmpty() &&
+    releaseKeyPassword != null && !releaseKeyPassword.isEmpty() &&
+    file(releaseKeystoreFile).exists()
+
 android {
     ndkVersion rootProject.ext.ndkVersion
     buildToolsVersion rootProject.ext.buildToolsVersion
@@ -45,15 +64,23 @@ android {
             keyAlias 'androiddebugkey'
             keyPassword 'android'
         }
+        if (hasReleaseKeystore) {
+            release {
+                storeFile file(releaseKeystoreFile)
+                storePassword releaseKeystorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
     }
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
         }
         release {
-            // Sideload-only prototype: debug-signed so no signing secrets are needed.
-            // Do NOT use this config for a Play Store or public release.
-            signingConfig signingConfigs.debug
+            // Permanent key when the four secrets are set, so updates install
+            // in place. Falls back to the debug key for a first install.
+            signingConfig hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro"
         }

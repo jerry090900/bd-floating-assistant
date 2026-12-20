@@ -315,7 +315,7 @@ class OverlayAssistantCardView(
     addChip(makeChipButton("Share", "Share reply") { callbacks.onShareReply() })
     addChip(makeChipButton("Paste", "Use clipboard as question") { callbacks.onPasteClipboard() })
     addChip(makeChipButton("Read screen", "Read the current screen as text") { callbacks.onReadScreen() })
-    webSearchButton = makeChipButton("Web: off", "Toggle web search for the next answer") {
+    webSearchButton = makeChipButton("Web: Auto", "Switch web search Off, Auto or On") {
       callbacks.onToggleWebSearch()
     }
     addChip(webSearchButton)
@@ -480,9 +480,27 @@ class OverlayAssistantCardView(
     renderReplyText(text)
   }
 
+  /** Plain text with no raw `**`, `###` or backticks, plus link spans. */
   private fun renderReplyText(text: String) {
-    val spannable = SpannableString(text)
-    for (match in URL_REGEX.findAll(text)) {
+    val display = FloatingReplyFormat.toDisplay(text)
+    val spannable = SpannableString(display)
+
+    // Compact source chips `[1] example.com` stay tappable.
+    FloatingReplyFormat.sourceChips(text).forEach { chip ->
+      var from = display.indexOf(chip.label)
+      while (from >= 0) {
+        spannable.setSpan(
+          linkSpan(chip.url),
+          from,
+          from + chip.label.length,
+          Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+        )
+        from = display.indexOf(chip.label, from + chip.label.length)
+      }
+    }
+
+    // Any bare URL that is still visible in the text.
+    for (match in URL_REGEX.findAll(display)) {
       val raw = match.value.trimEnd('.', ',', ')', ']', '}', ';', ':', '\'', '"')
       if (raw.isEmpty()) {
         continue
@@ -491,26 +509,56 @@ class OverlayAssistantCardView(
       val end = start + raw.length
       val target = if (raw.startsWith("www.", ignoreCase = true)) "https://$raw" else raw
       spannable.setSpan(
-        object : ClickableSpan() {
-          override fun onClick(widget: View) {
-            callbacks.onOpenLink(target)
-          }
-
-          override fun updateDrawState(ds: TextPaint) {
-            ds.color = palette.primary
-            ds.isUnderlineText = true
-          }
-        },
+        linkSpan(target),
         start,
         end,
         Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
       )
     }
+
     replyView.text = spannable
     replyView.movementMethod = LinkMovementMethod.getInstance()
     replyView.linksClickable = true
     replyView.highlightColor = Color.TRANSPARENT
-    scrollView.post { scrollView.fullScroll(View.FOCUS_DOWN) }
+    scrollToAnswerStart(display)
+  }
+
+  private fun linkSpan(url: String): ClickableSpan =
+    object : ClickableSpan() {
+      override fun onClick(widget: View) {
+        callbacks.onOpenLink(url)
+      }
+
+      override fun updateDrawState(ds: TextPaint) {
+        ds.color = palette.primary
+        ds.isUnderlineText = true
+      }
+    }
+
+  /** Keep the newest answer scrolled to its first line, not the last byte. */
+  private fun scrollToAnswerStart(display: String) {
+    scrollView.post {
+      val layout = replyView.layout ?: return@post
+      val marker = display.lastIndexOf("\n\nYou: ")
+      if (marker < 0) {
+        scrollView.scrollTo(0, 0)
+        return@post
+      }
+      val line = display.substring(0, marker + 2).count { it == '\n' }
+      scrollView.scrollTo(0, layout.getLineTop(line).coerceAtLeast(0))
+    }
+  }
+
+  /** Shrink or restore the reply viewport, for example when the IME opens. */
+  fun setReplyHeightPx(heightPx: Int) {
+    val target = heightPx.coerceIn(dp(96), dp(360))
+    val params = scrollView.layoutParams ?: return
+    if (params.height == target) {
+      return
+    }
+    params.height = target
+    scrollView.layoutParams = params
+    scrollView.requestLayout()
   }
 
   fun setStatus(text: String, isError: Boolean) {
@@ -538,23 +586,31 @@ class OverlayAssistantCardView(
     micButton.setTextColor(if (value) palette.error else palette.text)
   }
 
-  /** Show the web search state on the chip: `Web: on` / `Web: off`. */
-  fun setWebSearchEnabled(enabled: Boolean) {
-    webSearchButton.text = if (enabled) "Web: on" else "Web: off"
-    webSearchButton.contentDescription = if (enabled) {
-      "Web search is on. Tap to turn it off."
-    } else {
-      "Web search is off. Tap to turn it on."
+  /** Show the web search mode on the chip: `Web: Off` / `Auto` / `On`. */
+  fun setWebSearchMode(mode: String) {
+    val clean = when (mode.lowercase()) {
+      "on" -> "on"
+      "off" -> "off"
+      else -> "auto"
     }
+    val label = when (clean) {
+      "on" -> "On"
+      "off" -> "Off"
+      else -> "Auto"
+    }
+    webSearchButton.text = "Web: $label"
+    webSearchButton.contentDescription =
+      "Web search is $label. Tap to switch Off, Auto or On."
+    val highlighted = clean != "off"
     webSearchButton.setBackground(
       rounded(
         dp(12),
-        if (enabled) palette.primary else palette.surfaceLight,
-        if (enabled) palette.primary else palette.border,
-        if (enabled) 0 else dp(1),
+        if (highlighted) palette.primary else palette.surfaceLight,
+        if (highlighted) palette.primary else palette.border,
+        if (highlighted) 0 else dp(1),
       ),
     )
-    webSearchButton.setTextColor(if (enabled) palette.onPrimary else palette.text)
+    webSearchButton.setTextColor(if (highlighted) palette.onPrimary else palette.text)
   }
 
   fun setModelLabel(label: String) {

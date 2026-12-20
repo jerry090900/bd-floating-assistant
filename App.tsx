@@ -5,7 +5,6 @@ import {
   ScrollView,
   StatusBar,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   View,
@@ -21,13 +20,45 @@ import {
   ProviderPanel,
   type ConnectionBanner,
 } from './src/floating/ProviderPanel';
-import { persistHistory, persistNotes } from './src/floating/storage';
+import {
+  persistHistory,
+  persistNotes,
+  persistSettings,
+  readStorageValue,
+  writeStorageValue,
+} from './src/floating/storage';
+import {
+  EMPTY_MEMORY_INFO,
+  formatRamBadge,
+  normalizeMemoryInfo,
+  usedRamPercent,
+  type MemoryInfo,
+} from './src/floating/memoryFormat';
+import {
+  SHARE_CHIPS,
+  buildSharedPrompt,
+  sharedPreview,
+  type ShareChip,
+} from './src/floating/shareText';
 import {
   DEFAULT_WEB_SEARCH_PREFS,
+  WEB_SEARCH_MODES,
   loadWebSearchPrefs,
   persistWebSearchPrefs,
+  webModeLabel,
   type WebSearchPrefs,
 } from './src/floating/webSearchPrefs';
+import {
+  DEFAULT_PERSONA_STATE,
+  allPresets,
+  addCustomPreset,
+  loadPersonaState,
+  removeCustomPreset,
+  savePersonaState,
+  selectPreset,
+  type PersonaPreset,
+  type PersonaState,
+} from './src/personas';
 import {
   FLOATING_RADIUS,
   FLOATING_SPACING,
@@ -128,6 +159,12 @@ function PermissionRow({
   );
 }
 
+/** Persona presets use the same private on-device storage as the app. */
+const personaStorage = {
+  read: readStorageValue,
+  write: writeStorageValue,
+};
+
 function ControlScreen(): React.JSX.Element {
   const insets = useSafeAreaInsets();
   const themeMode = useFloatingStore(state => state.themeMode);
@@ -149,6 +186,12 @@ function ControlScreen(): React.JSX.Element {
   const [webSearch, setWebSearch] = useState<WebSearchPrefs>(
     DEFAULT_WEB_SEARCH_PREFS,
   );
+  const [memory, setMemory] = useState<MemoryInfo>(EMPTY_MEMORY_INFO);
+  const [personaState, setPersonaState] =
+    useState<PersonaState>(DEFAULT_PERSONA_STATE);
+  const [personaName, setPersonaName] = useState('');
+  const [personaPrompt, setPersonaPrompt] = useState('');
+  const [sharedText, setSharedText] = useState('');
   const [banner, setBanner] = useState<ConnectionBanner>({
     title: 'API key needed',
     body: 'Pick a provider profile, paste your API key, and save. Models load automatically.',
@@ -164,17 +207,37 @@ function ControlScreen(): React.JSX.Element {
   // Keep the status-bar padding even when the safe-area provider reports 0.
   const topInset = Math.max(insets.top, StatusBar.currentHeight ?? 0);
 
+  const refreshMemory = useCallback(async () => {
+    const info = await floatingBridge.getMemoryInfo();
+    setMemory(normalizeMemoryInfo(info));
+  }, []);
+
+  const takeSharedText = useCallback(async () => {
+    const text = await floatingBridge.consumeSharedText();
+    if (text) {
+      setSharedText(text);
+      setStatusMessage('Shared text ready. Pick a quick action.');
+    }
+  }, [setStatusMessage]);
+
   useEffect(() => {
     const host = connectFloatingHost();
     refreshStatus();
+    refreshMemory();
+    takeSharedText();
     loadWebSearchPrefs()
       .then(prefs => setWebSearch(prefs))
+      .catch(() => undefined);
+    loadPersonaState(personaStorage)
+      .then(state => setPersonaState(state))
       .catch(() => undefined);
     const appStateSubscription = AppState.addEventListener(
       'change',
       nextState => {
         if (nextState === 'active') {
           refreshStatus();
+          refreshMemory();
+          takeSharedText();
         }
       },
     );
@@ -182,7 +245,7 @@ function ControlScreen(): React.JSX.Element {
       appStateSubscription.remove();
       host.disconnect();
     };
-  }, [refreshStatus]);
+  }, [refreshMemory, refreshStatus, takeSharedText]);
 
   const handleOverlayPermission = useCallback(() => {
     if (!isFloatingNativeAvailable()) {
@@ -322,17 +385,77 @@ function ControlScreen(): React.JSX.Element {
   }, []);
 
   const updateWebSearch = useCallback(async (next: WebSearchPrefs) => {
-    setWebSearch(next);
-    await persistWebSearchPrefs(next);
+    const saved = await persistWebSearchPrefs(next);
+    setWebSearch(saved);
     if (isFloatingNativeAvailable()) {
-      floatingBridge.setWebSearchEnabled(next.enabled);
+      floatingBridge.setWebSearchMode(saved.mode);
     }
     setStatusMessage(
-      next.enabled
-        ? `Web search on. Reads up to ${next.maxPages} page(s) per question.`
-        : 'Web search off.',
+      saved.mode === 'off'
+        ? 'Web search off.'
+        : `Web: ${webModeLabel(saved.mode)}. Reads up to ${saved.maxPages} page(s).`,
     );
   }, [setStatusMessage]);
+
+  const applyPersona = useCallback(
+    async (preset: PersonaPreset) => {
+      const next = selectPreset(personaState, preset.id);
+      setPersonaState(next);
+      await savePersonaState(personaStorage, next);
+      const nextSettings = {
+        ...useFloatingStore.getState().settings,
+        systemPrompt: preset.systemPrompt,
+      };
+      useFloatingStore.getState().setSettings(nextSettings);
+      await persistSettings(useFloatingStore.getState().settings);
+      setStatusMessage(`Persona: ${preset.name}.`);
+    },
+    [personaState, setStatusMessage],
+  );
+
+  const handleSavePersona = useCallback(async () => {
+    if (!personaName.trim() || !personaPrompt.trim()) {
+      setStatusMessage('Add a preset name and a prompt first.');
+      return;
+    }
+    const next = addCustomPreset(personaState, personaName, personaPrompt);
+    if (next.presets.length === personaState.presets.length) {
+      setStatusMessage('Preset limit reached. Remove one first.');
+      return;
+    }
+    setPersonaState(next);
+    await savePersonaState(personaStorage, next);
+    setPersonaName('');
+    setPersonaPrompt('');
+    setStatusMessage('Persona preset saved.');
+  }, [personaName, personaPrompt, personaState, setStatusMessage]);
+
+  const handleRemovePersona = useCallback(
+    async (id: string) => {
+      const next = removeCustomPreset(personaState, id);
+      setPersonaState(next);
+      await savePersonaState(personaStorage, next);
+      setStatusMessage('Persona preset removed.');
+    },
+    [personaState, setStatusMessage],
+  );
+
+  const handleShareChip = useCallback(
+    (chip: ShareChip) => {
+      const prompt = buildSharedPrompt(sharedText, chip);
+      if (!prompt) {
+        return;
+      }
+      setSharedText('');
+      if (isFloatingNativeAvailable()) {
+        floatingBridge.prefillPrompt(prompt);
+        setStatusMessage('Shared text added to the floating card. Tap Send.');
+      } else {
+        setStatusMessage('Native module not available. Rebuild the app.');
+      }
+    },
+    [setStatusMessage, sharedText],
+  );
 
   const handleNewChat = useCallback(async () => {
     useFloatingStore.getState().clearMessages();
@@ -476,9 +599,10 @@ function ControlScreen(): React.JSX.Element {
             Web search
           </Text>
           <Text style={[styles.caption, { color: colors.textMuted }]}>
-            Default for new questions. Off keeps normal chats fast. On makes BD
-            Assistant search DuckDuckGo and read 1-2 pages, then cite them as
-            [1], [2]. You can also toggle it in the floating card.
+            Auto is the default: greeter turns like "hi" stay fast, and only
+            live-fact questions (news, weather, prices, scores) search
+            DuckDuckGo and read 1-2 pages. On always searches, Off never does.
+            The floating card chip cycles Off/Auto/On too.
           </Text>
           <View style={styles.permissionRow}>
             <View style={styles.permissionText}>
@@ -486,20 +610,42 @@ function ControlScreen(): React.JSX.Element {
                 Web search
               </Text>
               <Text style={[styles.caption, { color: colors.textMuted }]}>
-                {webSearch.enabled ? 'On' : 'Off'} · keyless DuckDuckGo
+                {webModeLabel(webSearch.mode)} · keyless DuckDuckGo
               </Text>
             </View>
-            <Switch
-              testID="web-search-switch"
-              accessibilityLabel="Web search"
-              value={webSearch.enabled}
-              onValueChange={enabled => {
-                updateWebSearch({ ...webSearch, enabled }).catch(() => undefined);
-              }}
-              trackColor={{ false: colors.border, true: colors.primary }}
-              thumbColor={webSearch.enabled ? colors.onPrimary : colors.surfaceLight}
-            />
           </View>
+          <View style={styles.themeRow}>
+            {WEB_SEARCH_MODES.map(mode => (
+              <Pressable
+                key={mode}
+                testID={`web-search-mode-${mode}`}
+                accessibilityRole="button"
+                accessibilityState={{ selected: webSearch.mode === mode }}
+                onPress={() => {
+                  updateWebSearch({ ...webSearch, mode }).catch(() => undefined);
+                }}
+                style={[
+                  styles.themeOption,
+                  {
+                    backgroundColor:
+                      webSearch.mode === mode ? colors.primary : colors.surfaceLight,
+                    borderColor: colors.border,
+                  },
+                ]}>
+                <Text
+                  style={[
+                    styles.themeOptionText,
+                    {
+                      color:
+                        webSearch.mode === mode ? colors.onPrimary : colors.text,
+                    },
+                  ]}>
+                  {mode === 'auto' ? 'Auto' : mode === 'on' ? 'On' : 'Off'}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          <View style={styles.buttonGap} />
           <Text style={[styles.caption, { color: colors.textSecondary }]}>
             Pages to read per question
           </Text>
@@ -540,6 +686,165 @@ function ControlScreen(): React.JSX.Element {
               </Pressable>
             ))}
           </View>
+        </View>
+
+        {sharedText ? (
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: colors.surface, borderColor: colors.border },
+            ]}>
+            <Text style={[styles.cardTitle, { color: colors.text }]}>
+              Shared text
+            </Text>
+            <Text style={[styles.caption, { color: colors.textMuted }]}>
+              {sharedPreview(sharedText, 140)}
+            </Text>
+            <View style={styles.themeRow}>
+              {SHARE_CHIPS.map(chip => (
+                <Pressable
+                  key={chip}
+                  testID={`share-chip-${chip.toLowerCase().replace(/\s+/g, '-')}`}
+                  accessibilityRole="button"
+                  accessibilityLabel={chip}
+                  onPress={() => handleShareChip(chip)}
+                  style={[
+                    styles.themeOption,
+                    { backgroundColor: colors.surfaceLight, borderColor: colors.border },
+                  ]}>
+                  <Text style={[styles.caption, { color: colors.text }]}>{chip}</Text>
+                </Pressable>
+              ))}
+            </View>
+            <View style={styles.buttonGap} />
+            <ActionButton
+              label="Dismiss"
+              onPress={() => setSharedText('')}
+              colors={colors}
+              variant="secondary"
+            />
+          </View>
+        ) : null}
+
+        <View
+          style={[
+            styles.card,
+            { backgroundColor: colors.surface, borderColor: colors.border },
+          ]}>
+          <Text style={[styles.cardTitle, { color: colors.text }]}>
+            Persona presets
+          </Text>
+          <Text style={[styles.caption, { color: colors.textMuted }]}>
+            Pick a style for the answers. Presets only change the system prompt.
+          </Text>
+          {allPresets(personaState.presets).map(preset => (
+            <View
+              key={preset.id}
+              style={[styles.noteRow, { borderColor: colors.borderLight }]}>
+              <View style={styles.permissionText}>
+                <Text style={[styles.rowTitle, { color: colors.text }]}>
+                  {preset.name}
+                  {personaState.activeId === preset.id ? ' · active' : ''}
+                </Text>
+                <Text style={[styles.caption, { color: colors.textMuted }]}>
+                  {preset.description}
+                </Text>
+              </View>
+              <ActionButton
+                testID={`persona-use-${preset.id}`}
+                label="Use"
+                onPress={() => {
+                  applyPersona(preset).catch(() => undefined);
+                }}
+                colors={colors}
+                variant="secondary"
+                disabled={personaState.activeId === preset.id}
+              />
+              {preset.builtIn ? null : (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Remove ${preset.name}`}
+                  onPress={() => handleRemovePersona(preset.id)}
+                  style={styles.favoriteRemove}>
+                  <Text style={[styles.linkText, { color: colors.error }]}>Remove</Text>
+                </Pressable>
+              )}
+            </View>
+          ))}
+          <TextInput
+            testID="persona-name-input"
+            value={personaName}
+            onChangeText={setPersonaName}
+            placeholder="Preset name"
+            placeholderTextColor={colors.textMuted}
+            selectionColor={colors.primary}
+            style={[
+              styles.input,
+              {
+                color: colors.text,
+                backgroundColor: colors.surfaceLight,
+                borderColor: colors.border,
+                marginTop: FLOATING_SPACING.sm,
+              },
+            ]}
+          />
+          <TextInput
+            testID="persona-prompt-input"
+            value={personaPrompt}
+            onChangeText={setPersonaPrompt}
+            placeholder="System prompt for this preset"
+            placeholderTextColor={colors.textMuted}
+            selectionColor={colors.primary}
+            multiline
+            style={[
+              styles.input,
+              styles.personaPromptInput,
+              {
+                color: colors.text,
+                backgroundColor: colors.surfaceLight,
+                borderColor: colors.border,
+              },
+            ]}
+          />
+          <View style={styles.buttonGap} />
+          <ActionButton
+            testID="persona-save-button"
+            fullWidth
+            label="Save preset"
+            onPress={() => {
+              handleSavePersona().catch(() => undefined);
+            }}
+            colors={colors}
+            variant="secondary"
+          />
+        </View>
+
+        <View
+          style={[
+            styles.card,
+            { backgroundColor: colors.surface, borderColor: colors.border },
+          ]}>
+          <Text style={[styles.cardTitle, { color: colors.text }]}>
+            Phone memory
+          </Text>
+          <Text testID="ram-badge" style={[styles.statusLabel, { color: colors.text }]}>
+            {formatRamBadge(memory)}
+          </Text>
+          <Text style={[styles.caption, { color: colors.textMuted }]}>
+            {memory.totalRamMb > 0
+              ? `${usedRamPercent(memory)}% used now. The bubble needs very little RAM.`
+              : 'Memory info is not available on this build.'}
+          </Text>
+          <View style={styles.buttonGap} />
+          <ActionButton
+            testID="ram-refresh-button"
+            label="Refresh RAM"
+            onPress={() => {
+              refreshMemory().catch(() => undefined);
+            }}
+            colors={colors}
+            variant="secondary"
+          />
         </View>
 
         <View
@@ -968,6 +1273,11 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 20,
     marginTop: FLOATING_SPACING.sm,
+  },
+  personaPromptInput: {
+    minHeight: 90,
+    marginTop: FLOATING_SPACING.sm,
+    textAlignVertical: 'top',
   },
 });
 

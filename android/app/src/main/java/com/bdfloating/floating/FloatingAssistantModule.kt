@@ -2,6 +2,7 @@ package com.bdfloating.floating
 
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -620,17 +621,78 @@ class FloatingAssistantModule(
 
   @ReactMethod
   fun setWebSearchEnabled(enabled: Boolean) {
+    setWebSearchMode(if (enabled) "on" else "off")
+  }
+
+  /** Keep the card chip in sync with Off / Auto / On. */
+  @ReactMethod
+  fun setWebSearchMode(mode: String?) {
+    val clean = when (mode?.trim()?.lowercase()) {
+      "on" -> "on"
+      "off" -> "off"
+      else -> "auto"
+    }
     reactContext
       .getSharedPreferences(
         FloatingAssistantService.PREFS_NAME,
         Context.MODE_PRIVATE,
       )
       .edit()
-      .putBoolean(FloatingAssistantService.KEY_WEB_SEARCH, enabled)
+      .putString(FloatingAssistantService.KEY_WEB_SEARCH_MODE, clean)
+      .putBoolean(FloatingAssistantService.KEY_WEB_SEARCH, clean == "on")
       .apply()
     mainHandler.post {
-      FloatingAssistantService.instance?.setWebSearchEnabledFromHost(enabled)
+      FloatingAssistantService.instance?.setWebSearchModeFromHost(clean)
     }
+  }
+
+  /** Open the card with shared text typed in, without sending it. */
+  @ReactMethod
+  fun prefillPrompt(prompt: String?) {
+    val clean = prompt?.trim().orEmpty()
+    if (clean.isEmpty()) {
+      return
+    }
+    mainHandler.post {
+      FloatingAssistantService.instance?.prefillPromptFromHost(clean)
+    }
+  }
+
+  /** Live RAM badge values for the control screen. */
+  @ReactMethod
+  fun getMemoryInfo(promise: Promise) {
+    try {
+      val manager =
+        reactContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+      if (manager == null) {
+        promise.resolve(
+          Arguments.createMap().apply {
+            putDouble("totalRamMb", 0.0)
+            putDouble("availRamMb", 0.0)
+            putBoolean("lowMemory", false)
+          },
+        )
+        return
+      }
+      val info = ActivityManager.MemoryInfo()
+      manager.getMemoryInfo(info)
+      val megaByte = 1024.0 * 1024.0
+      promise.resolve(
+        Arguments.createMap().apply {
+          putDouble("totalRamMb", info.totalMem / megaByte)
+          putDouble("availRamMb", info.availMem / megaByte)
+          putBoolean("lowMemory", info.lowMemory)
+        },
+      )
+    } catch (t: Throwable) {
+      promise.reject("E_MEMORY_FAILED", t.message ?: "Could not read memory.", t)
+    }
+  }
+
+  /** Read the last share-sheet text once. */
+  @ReactMethod
+  fun consumeSharedText(promise: Promise) {
+    promise.resolve(FloatingAssistantShared.consume())
   }
 
   @ReactMethod

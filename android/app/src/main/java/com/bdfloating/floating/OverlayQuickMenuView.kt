@@ -10,8 +10,8 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * Small long-press menu shown next to the bubble:
- * New chat, Speak last reply, Switch provider, Stop, Settings.
+ * Small menu shown next to the bubble on a double tap:
+ * New chat, Speak last reply, Switch provider, Hide bubble, Stop, Settings.
  */
 class OverlayQuickMenuView(
   context: Context,
@@ -25,6 +25,7 @@ class OverlayQuickMenuView(
     fun onStop()
     fun onSettings()
     fun onCycleModel()
+    fun onHideBubble()
     fun onDismiss()
   }
 
@@ -59,6 +60,7 @@ class OverlayQuickMenuView(
     addRow(context, "New chat", ROW_PRIMARY) { callbacks.onQuickNewChat() }
     addRow(context, "Speak last reply", ROW_PRIMARY) { callbacks.onSpeakLast() }
     addRow(context, "Switch provider", ROW_TEXT) { callbacks.onCycleModel() }
+    addRow(context, "Hide bubble", ROW_TEXT) { callbacks.onHideBubble() }
     addRow(context, "Stop", ROW_ERROR) { callbacks.onStop() }
     addRow(context, "Settings", ROW_TEXT) { callbacks.onSettings() }
 
