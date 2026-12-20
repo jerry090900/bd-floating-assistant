@@ -106,9 +106,9 @@ class OverlayBubbleView(context: Context) : View(context) {
   init {
     isClickable = true
     isFocusable = false
-    avatarBitmap = FloatingAssistantDeviG.loadAvatar(context, bubbleSizePx)
+    refreshAvatar()
     contentDescription =
-      "DeviG floating assistant. Tap to open, drag to move, long press for actions."
+      "BD Assistant floating bubble. Tap to open, drag to move, long press for actions."
     elevation = dp(8).toFloat()
     outlineProvider = object : ViewOutlineProvider() {
       override fun getOutline(view: View, outline: android.graphics.Outline) {
@@ -117,6 +117,32 @@ class OverlayBubbleView(context: Context) : View(context) {
       }
     }
     setLayerType(View.LAYER_TYPE_HARDWARE, null)
+  }
+
+  /**
+   * Load the private custom bubble image (downsampled to ~128 px) or fall back
+   * to the drawn "BD" badge. Old bitmaps are recycled before a reload.
+   */
+  fun refreshAvatar() {
+    val next = FloatingAssistantAvatar.loadCustomBubbleBitmap(
+      context,
+      FloatingAssistantAvatar.CUSTOM_BUBBLE_PX,
+    )
+    val old = avatarBitmap
+    avatarBitmap = next
+    if (old != null && old !== next && !old.isRecycled) {
+      old.recycle()
+    }
+    invalidate()
+  }
+
+  /** Release the avatar bitmap when the overlay stops. */
+  fun releaseAvatar() {
+    val old = avatarBitmap
+    avatarBitmap = null
+    if (old != null && !old.isRecycled) {
+      old.recycle()
+    }
   }
 
   private fun dp(value: Int): Int =
@@ -138,7 +164,7 @@ class OverlayBubbleView(context: Context) : View(context) {
 
     val avatar = avatarBitmap
     if (avatar != null) {
-      // Circular-cropped DeviG avatar on the bubble.
+      // Circular-cropped private custom bubble image.
       clipPath.reset()
       clipPath.addCircle(cx, cy, radius, Path.Direction.CW)
       val saveCount = canvas.save()
@@ -151,7 +177,7 @@ class OverlayBubbleView(context: Context) : View(context) {
       }
       canvas.restoreToCount(saveCount)
     } else {
-      // Fallback when the DeviG image asset is missing.
+      // Default crisp theme-aware "BD" badge.
       circlePaint.color = if (pressed) palette.primaryDark else palette.primary
       canvas.drawCircle(cx, cy, radius, circlePaint)
       labelPaint.color = palette.onPrimary

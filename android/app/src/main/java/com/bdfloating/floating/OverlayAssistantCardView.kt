@@ -20,7 +20,6 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.LinearLayout.LayoutParams
 import android.widget.ProgressBar
@@ -52,6 +51,9 @@ class OverlayAssistantCardView(
     fun onCycleModel()
     fun onOpenApp()
     fun onOpenLink(url: String)
+    fun onReadScreen()
+    fun onScreenActionConfirmed()
+    fun onScreenActionCancelled()
     fun onCollapse()
     fun onClose()
   }
@@ -59,7 +61,7 @@ class OverlayAssistantCardView(
   private val density = resources.displayMetrics.density
   private var palette: FloatingAssistantPalette = palette
 
-  private val characterView: ImageView
+  private val characterView: TextView
   private val characterStateView: TextView
   private val characterCaptionView: TextView
   private val titleView: TextView
@@ -76,32 +78,37 @@ class OverlayAssistantCardView(
   private val openAppButton: TextView
   private val micButton: TextView
   private val modelButton: TextView
+  private val confirmRow: LinearLayout
+  private val confirmText: TextView
   private val chipButtons = ArrayList<TextView>()
 
   private var generating = false
   private var listening = false
   private var statusIsError = false
   private var rawReplyText = ""
-  private var characterState = FloatingAssistantDeviG.STATE_IDLE
+  private var characterState = FloatingAssistantAvatar.STATE_IDLE
 
   init {
     orientation = VERTICAL
     setPadding(dp(16), dp(14), dp(16), dp(14))
     elevation = dp(12).toFloat()
 
-    // Header: DeviG portrait + title, state, collapse + close.
+    // Header: neutral "BD" badge + title + status label, collapse + close.
     val header = LinearLayout(context).apply {
       orientation = HORIZONTAL
-      gravity = Gravity.TOP
+      gravity = Gravity.CENTER_VERTICAL
     }
-    characterView = ImageView(context).apply {
-      scaleType = ImageView.ScaleType.CENTER_CROP
-      clipToOutline = true
-      contentDescription = "DeviG"
+    characterView = TextView(context).apply {
+      text = "BD"
+      gravity = Gravity.CENTER
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+      setTypeface(typeface, Typeface.BOLD)
+      setTextColor(palette.onPrimary)
+      contentDescription = "BD Assistant"
     }
     header.addView(
       characterView,
-      LayoutParams(dp(88), dp(110)).apply { marginEnd = dp(12) },
+      LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(12) },
     )
 
     val infoColumn = LinearLayout(context).apply {
@@ -112,9 +119,10 @@ class OverlayAssistantCardView(
       gravity = Gravity.CENTER_VERTICAL
     }
     titleView = TextView(context).apply {
-      text = "DeviG"
+      text = "BD Assistant"
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
       setTypeface(typeface, Typeface.BOLD)
+      setTextColor(palette.text)
       maxLines = 1
     }
     titleRow.addView(titleView, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
@@ -129,9 +137,10 @@ class OverlayAssistantCardView(
     )
 
     characterStateView = TextView(context).apply {
-      text = FloatingAssistantDeviG.stateLabel(characterState)
+      text = FloatingAssistantAvatar.stateLabel(characterState)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
       setTypeface(typeface, Typeface.BOLD)
+      setTextColor(palette.textSecondary)
     }
     infoColumn.addView(
       characterStateView,
@@ -139,9 +148,10 @@ class OverlayAssistantCardView(
     )
 
     characterCaptionView = TextView(context).apply {
-      text = "Teasing demon assistant · English only"
+      text = "Private on-device settings"
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
       setLineSpacing(dp(2).toFloat(), 1f)
+      setTextColor(palette.textMuted)
       setPadding(0, dp(4), 0, 0)
     }
     infoColumn.addView(
@@ -158,11 +168,40 @@ class OverlayAssistantCardView(
     statusView = TextView(context).apply {
       text = ""
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+      setTextColor(palette.textSecondary)
       maxLines = 2
       visibility = View.GONE
       setPadding(0, dp(2), 0, 0)
     }
     addView(statusView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+    // Confirmation row shown before a sensitive screen action runs.
+    confirmRow = LinearLayout(context).apply {
+      orientation = HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+      visibility = View.GONE
+      setPadding(0, dp(6), 0, 0)
+    }
+    confirmText = TextView(context).apply {
+      text = ""
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+      setTextColor(palette.text)
+      maxLines = 2
+    }
+    confirmRow.addView(confirmText, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+    confirmRow.addView(
+      makeTextButton("Confirm", isPrimary = true) { callbacks.onScreenActionConfirmed() },
+      LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+        marginStart = dp(8)
+      },
+    )
+    confirmRow.addView(
+      makeTextButton("Cancel", isPrimary = false) { callbacks.onScreenActionCancelled() },
+      LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+        marginStart = dp(6)
+      },
+    )
+    addView(confirmRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
     // Scrollable reply area with a fixed max height so the card stays compact.
     scrollView = ScrollView(context).apply {
@@ -172,6 +211,7 @@ class OverlayAssistantCardView(
     replyView = TextView(context).apply {
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
       setLineSpacing(dp(3).toFloat(), 1f)
+      setTextColor(palette.text)
       text = EMPTY_TEXT
     }
     scrollView.addView(
@@ -189,7 +229,7 @@ class OverlayAssistantCardView(
       gravity = Gravity.CENTER_VERTICAL
     }
     input = EditText(context).apply {
-      hint = "Ask DeviG anything…"
+      hint = "Ask BD Assistant anything…"
       setSingleLine(true)
       inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
       imeOptions = EditorInfo.IME_ACTION_SEND
@@ -234,6 +274,7 @@ class OverlayAssistantCardView(
       typeface = Typeface.MONOSPACE
       setFontFeatureSettings("tnum")
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+      setTextColor(palette.textSecondary)
       includeFontPadding = false
     }
     playbackRow.addView(
@@ -273,6 +314,7 @@ class OverlayAssistantCardView(
     addChip(makeChipButton("Copy", "Copy reply") { callbacks.onCopyReply() })
     addChip(makeChipButton("Share", "Share reply") { callbacks.onShareReply() })
     addChip(makeChipButton("Paste", "Use clipboard as question") { callbacks.onPasteClipboard() })
+    addChip(makeChipButton("Read screen", "Read the current screen as text") { callbacks.onReadScreen() })
     addChip(makeChipButton("New", "New chat") { callbacks.onNewChat() })
     micButton = makeChipButton("Mic", "Voice input") { callbacks.onVoiceToggle() }
     addChip(micButton)
@@ -301,7 +343,7 @@ class OverlayAssistantCardView(
       LayoutParams(LayoutParams.MATCH_PARENT, dp(4)).apply { topMargin = dp(8) },
     )
 
-    updateCharacterImage()
+    updateCharacterBadge()
     applyPalette(palette)
     updatePlayback(0.0, 0.0, false)
   }
@@ -326,6 +368,7 @@ class OverlayAssistantCardView(
       gravity = Gravity.CENTER
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
       setTypeface(typeface, Typeface.BOLD)
+      setTextColor(palette.textSecondary)
       isClickable = true
       isFocusable = true
       setOnClickListener { onClick() }
@@ -337,6 +380,7 @@ class OverlayAssistantCardView(
       gravity = Gravity.CENTER
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
       setTypeface(typeface, Typeface.BOLD)
+      setTextColor(palette.text)
       setPadding(dp(12), dp(8), dp(12), dp(8))
       minHeight = dp(40)
       isClickable = true
@@ -353,6 +397,7 @@ class OverlayAssistantCardView(
       gravity = Gravity.CENTER
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
       setTypeface(typeface, Typeface.BOLD)
+      setTextColor(palette.text)
       setPadding(dp(10), dp(7), dp(10), dp(7))
       minHeight = dp(36)
       isClickable = true
@@ -394,13 +439,15 @@ class OverlayAssistantCardView(
   fun applyPalette(newPalette: FloatingAssistantPalette) {
     palette = newPalette
     setBackground(rounded(dp(18), palette.surface, palette.border, dp(1)))
-    characterView.background = rounded(dp(16), palette.surfaceLight, palette.border, dp(1))
+    characterView.background = rounded(dp(24), palette.primary, palette.primary, 0)
+    characterView.setTextColor(palette.onPrimary)
     titleView.setTextColor(palette.text)
     characterStateView.setTextColor(characterStateColor())
     characterCaptionView.setTextColor(palette.textMuted)
     collapseButton.setTextColor(palette.textSecondary)
     closeButton.setTextColor(palette.textSecondary)
     statusView.setTextColor(if (statusIsError) palette.error else palette.textSecondary)
+    confirmText.setTextColor(palette.text)
     replyView.setTextColor(palette.text)
     scrollView.setBackgroundColor(palette.surface)
     input.setTextColor(palette.text)
@@ -495,15 +542,15 @@ class OverlayAssistantCardView(
     modelButton.contentDescription = "Switch model. Current: $clean"
   }
 
-  /** Show the DeviG state: idle, thinking, speaking or a happy reaction. */
+  /** Show the status label: Ready, Reading screen…, Thinking… or Speaking…. */
   fun setCharacterState(state: String?) {
-    val next = FloatingAssistantDeviG.normalizeState(state)
+    val next = FloatingAssistantAvatar.normalizeState(state)
     if (next == characterState) {
       return
     }
     characterState = next
-    updateCharacterImage()
-    characterStateView.text = FloatingAssistantDeviG.stateLabel(next)
+    updateCharacterBadge()
+    characterStateView.text = FloatingAssistantAvatar.stateLabel(next)
     characterStateView.setTextColor(characterStateColor())
     // One short bounce per change keeps it lively without constant animation.
     characterView.animate().cancel()
@@ -513,17 +560,34 @@ class OverlayAssistantCardView(
   }
 
   private fun characterStateColor(): Int = when (characterState) {
-    FloatingAssistantDeviG.STATE_THINKING -> palette.info
-    FloatingAssistantDeviG.STATE_SPEAKING -> palette.success
-    FloatingAssistantDeviG.STATE_HAPPY -> palette.primary
+    FloatingAssistantAvatar.STATE_THINKING,
+    FloatingAssistantAvatar.STATE_READING,
+    FloatingAssistantAvatar.STATE_SEARCHING,
+    -> palette.info
+    FloatingAssistantAvatar.STATE_SPEAKING -> palette.success
     else -> palette.textSecondary
   }
 
-  private fun updateCharacterImage() {
-    val bitmap = FloatingAssistantDeviG.loadState(context, characterState, dp(110))
-    characterView.setImageBitmap(bitmap)
+  private fun updateCharacterBadge() {
     characterView.contentDescription =
-      "DeviG, ${FloatingAssistantDeviG.stateLabel(characterState)}"
+      "BD Assistant, ${FloatingAssistantAvatar.stateLabel(characterState)}"
+  }
+
+  /** Show the confirmation prompt before a sensitive screen action runs. */
+  fun requestConfirmation(message: String) {
+    val clean = message.trim()
+    if (clean.isEmpty()) {
+      clearConfirmation()
+      return
+    }
+    confirmText.text = clean
+    confirmText.setTextColor(palette.text)
+    confirmRow.visibility = View.VISIBLE
+  }
+
+  fun clearConfirmation() {
+    confirmText.text = ""
+    confirmRow.visibility = View.GONE
   }
 
   fun setInputText(text: String) {
@@ -573,7 +637,7 @@ class OverlayAssistantCardView(
 
   companion object {
     private const val PROGRESS_MAX = 1000
-    const val EMPTY_TEXT = "Ask DeviG anything. Tap Mic to talk, or type below."
+    const val EMPTY_TEXT = "Ask BD Assistant anything. Tap Mic to talk, or type below."
     private val URL_REGEX = Regex("(?i)\\b(?:https?://|www\\.)[^\\s<>\"']+")
   }
 }
