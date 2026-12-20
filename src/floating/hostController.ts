@@ -33,6 +33,13 @@ import {
   persistProviderState,
   persistSettings,
 } from './storage';
+import {
+  loadWebSearchPrefs,
+  normalizeWebSearchPrefs,
+  persistWebSearchPrefs,
+  type WebSearchPrefs,
+} from './webSearchPrefs';
+import { runFloatingWebResearch } from './webSearch';
 import type {
   FloatingAskChunkListener,
   FloatingHostAdapter,
@@ -110,8 +117,13 @@ export function connectFloatingHost(
   let speakingRequestId: string | null = null;
   let activeAskId: string | null = null;
   let speaking = false;
+  // Web search is off until the saved setting says otherwise.
+  let webPrefs: WebSearchPrefs = { enabled: false, maxPages: 2 };
+  let webAbort: AbortController | null = null;
 
-  const setBubbleState = (state: 'idle' | 'thinking' | 'speaking'): void => {
+  const setBubbleState = (
+    state: 'idle' | 'thinking' | 'speaking' | 'searching',
+  ): void => {
     store.getState().setBubbleState(state);
     if (isFloatingNativeAvailable()) {
       floatingBridge.setBubbleState(state);
@@ -199,6 +211,45 @@ export function connectFloatingHost(
     }
   });
 
+  loadWebSearchPrefs()
+    .then(prefs => {
+      webPrefs = prefs;
+      if (isFloatingNativeAvailable()) {
+        floatingBridge.setWebSearchEnabled(prefs.enabled);
+      }
+    })
+    .catch(() => undefined);
+
+  // The Web chip in the floating card asks the host to flip the setting.
+  subscriptions.push(
+    addFloatingEventListener<{ enabled?: boolean }>(
+      FLOATING_EVENTS.toggleWebSearch,
+      event => {
+        const next = normalizeWebSearchPrefs({
+          ...webPrefs,
+          enabled:
+            typeof event?.enabled === 'boolean'
+              ? event.enabled
+              : !webPrefs.enabled,
+        });
+        webPrefs = next;
+        persistWebSearchPrefs(next).catch(() => undefined);
+        if (isFloatingNativeAvailable()) {
+          floatingBridge.setWebSearchEnabled(next.enabled);
+          floatingBridge.showStatus(
+            next.enabled
+              ? `Web search on. Reads ${next.maxPages} page(s).`
+              : 'Web search off.',
+            false,
+          );
+        }
+        store.getState().setStatusMessage(
+          next.enabled ? 'Web search on.' : 'Web search off.',
+        );
+      },
+    ),
+  );
+
   subscriptions.push(
     addFloatingEventListener<FloatingAskEvent>(
       FLOATING_EVENTS.ask,
@@ -242,6 +293,7 @@ export function connectFloatingHost(
         }
 
         let accumulated = '';
+        let sourceFooter = '';
         const onChunk: FloatingAskChunkListener = chunk => {
           if (activeAskId !== requestId || !chunk) {
             return;
@@ -253,10 +305,56 @@ export function connectFloatingHost(
           }
         };
 
+        const askWithWeb = async (): Promise<string> => {
+          let groundedPrompt = systemPrompt;
+          if (webPrefs.enabled && activeAskId === requestId) {
+            setBubbleState('searching');
+            showStatus('Searching web…');
+            try {
+              webAbort?.abort();
+              webAbort =
+                typeof AbortController === 'undefined'
+                  ? null
+                  : new AbortController();
+              const research = await runFloatingWebResearch(prompt, {
+                maxPages: webPrefs.maxPages,
+                signal: webAbort?.signal,
+                onStatus: status => {
+                  if (activeAskId === requestId) {
+                    showStatus(status);
+                  }
+                },
+              });
+              if (activeAskId !== requestId) {
+                return '';
+              }
+              sourceFooter = research.footer;
+              groundedPrompt = `${systemPrompt}\n\n${research.context.promptBlock}`;
+              showStatus('Thinking…');
+              store.getState().setStatusMessage(
+                `${research.context.status}. Asking the model…`,
+              );
+            } catch (error) {
+              if (activeAskId !== requestId) {
+                return '';
+              }
+              const message = friendlyErrorMessage(error);
+              showStatus(`Web search failed: ${message}. Answering without it.`, true);
+              store.getState().setStatusMessage(`Web search failed: ${message}`);
+            }
+            if (activeAskId === requestId) {
+              setBubbleState('thinking');
+            }
+          }
+          const reply = await adapter.onAsk(prompt, onChunk, {
+            history,
+            systemPrompt: groundedPrompt,
+          });
+          return sourceFooter ? `${reply}${sourceFooter}` : reply;
+        };
+
         Promise.resolve()
-          .then(() =>
-            adapter.onAsk(prompt, onChunk, { history, systemPrompt }),
-          )
+          .then(() => askWithWeb())
           .then(reply => {
             if (activeAskId !== requestId) {
               return;
@@ -349,6 +447,12 @@ export function connectFloatingHost(
       FLOATING_EVENTS.stop,
       () => {
         stopSpeaking();
+        try {
+          webAbort?.abort();
+        } catch {
+          // Ignore abort failures.
+        }
+        webAbort = null;
         if (activeAskId) {
           if (typeof adapter.onStopAsk === 'function') {
             adapter.onStopAsk();
