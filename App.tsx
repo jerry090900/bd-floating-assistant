@@ -344,8 +344,8 @@ function ControlScreen(): React.JSX.Element {
           BD Floating Assistant
         </Text>
         <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
-          DeviG, your floating AI assistant with streaming replies, voice input
-          and system text-to-speech.
+          BD Assistant, a neutral floating AI assistant with streaming replies,
+          voice input and system text-to-speech.
         </Text>
 
         <View
@@ -410,6 +410,16 @@ function ControlScreen(): React.JSX.Element {
             onPress={handleAudioPermission}
             colors={colors}
             granted={nativeStatus.audioPermission}
+          />
+          <View style={[styles.divider, { backgroundColor: colors.border }]} />
+          <PermissionRow
+            testID="accessibility-permission-button"
+            title="Screen reader (optional)"
+            caption="Reads the screen only when you tap Read screen"
+            buttonLabel={nativeStatus.accessibilityEnabled ? 'On' : 'Open'}
+            onPress={() => floatingBridge.openAccessibilitySettings()}
+            colors={colors}
+            granted={nativeStatus.accessibilityEnabled}
           />
         </View>
 
@@ -650,9 +660,9 @@ function ControlScreen(): React.JSX.Element {
           </Text>
           <Text style={[styles.caption, { color: colors.textMuted }]}>
             {isGenerating
-              ? 'Generating a reply…'
+              ? 'Thinking…'
               : isThinking
-                ? 'Thinking…'
+                ? 'Reading screen…'
                 : 'The floating card holds the full conversation.'}
           </Text>
           <Text style={[styles.replyPreview, { color: colors.text }]}>

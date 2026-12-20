@@ -10,6 +10,7 @@ import {
 import { floatingBridge, isFloatingNativeAvailable } from './bridge';
 import { FloatingApiError, friendlyErrorMessage } from './errors';
 import { ModelPickerModal } from './ModelPickerModal';
+import { buildPersonaBackup, parsePersonaBackup } from './persona';
 import { useFloatingStore } from './floatingStore';
 import {
   createAutoModelFetcher,
@@ -63,6 +64,7 @@ import {
 import {
   deleteProviderKey,
   persistProviderState,
+  persistScreenActionsEnabled,
   persistSettings,
 } from './storage';
 import { panelStyles as styles } from './ProviderPanelStyles';
@@ -136,6 +138,14 @@ export function ProviderPanel({
   const setSettings = useFloatingStore(state => state.setSettings);
   const storeSettings = useFloatingStore(state => state.settings);
   const hydrated = useFloatingStore(state => state.hydrated);
+  const nativeStatus = useFloatingStore(state => state.nativeStatus);
+  const screenActionsEnabled = useFloatingStore(
+    state => state.screenActionsEnabled,
+  );
+  const setScreenActionsEnabled = useFloatingStore(
+    state => state.setScreenActionsEnabled,
+  );
+  const setNativeStatus = useFloatingStore(state => state.setNativeStatus);
 
   const activeProfile = getActiveProfile(providerState);
   const activeId = activeProfile.id;
@@ -170,6 +180,9 @@ export function ProviderPanel({
   const [importText, setImportText] = useState('');
   const [configMessage, setConfigMessage] = useState('');
   const [configError, setConfigError] = useState(false);
+  const [personaMessage, setPersonaMessage] = useState('');
+  const [personaError, setPersonaError] = useState(false);
+  const [avatarBusy, setAvatarBusy] = useState(false);
 
   const draftRef = useRef(draft);
   draftRef.current = draft;
@@ -455,6 +468,93 @@ export function ProviderPanel({
     providerState,
     onBannerChange,
   ]);
+
+  const refreshNativeStatus = useCallback(async (): Promise<void> => {
+    setNativeStatus(await floatingBridge.getStatus());
+  }, [setNativeStatus]);
+
+  const handleExportPersona = useCallback(async (): Promise<void> => {
+    if (!isFloatingNativeAvailable()) {
+      setPersonaError(true);
+      setPersonaMessage('Rebuild the Android app to save a persona backup.');
+      return;
+    }
+    try {
+      const saved = await floatingBridge.savePersonaBackup(
+        buildPersonaBackup(useFloatingStore.getState().settings.systemPrompt),
+      );
+      setPersonaError(!saved);
+      setPersonaMessage(
+        saved ? 'Persona backup saved.' : 'Could not save the persona backup.',
+      );
+    } catch (error) {
+      setPersonaError(true);
+      setPersonaMessage(friendlyErrorMessage(error));
+    }
+  }, []);
+
+  const handleImportPersona = useCallback(async (): Promise<void> => {
+    if (!isFloatingNativeAvailable()) {
+      setPersonaError(true);
+      setPersonaMessage('Rebuild the Android app to open a persona backup.');
+      return;
+    }
+    try {
+      const json = await floatingBridge.openPersonaBackup();
+      if (json === null) {
+        return;
+      }
+      const persona = parsePersonaBackup(json);
+      const next = normalizeSettings({
+        ...useFloatingStore.getState().settings,
+        systemPrompt: persona,
+      });
+      setSettings(next);
+      await persistSettings(next);
+      setPersonaError(false);
+      setPersonaMessage(
+        persona
+          ? 'Persona restored on this phone.'
+          : 'Persona cleared. The neutral BD Assistant default is used.',
+      );
+    } catch (error) {
+      setPersonaError(true);
+      setPersonaMessage(friendlyErrorMessage(error));
+    }
+  }, [setSettings]);
+
+  const handlePickAvatar = useCallback(async (): Promise<void> => {
+    if (!isFloatingNativeAvailable()) {
+      setPersonaError(true);
+      setPersonaMessage('Rebuild the Android app to pick a bubble image.');
+      return;
+    }
+    setAvatarBusy(true);
+    try {
+      const picked = await floatingBridge.pickBubbleImage();
+      await refreshNativeStatus();
+      setPersonaError(!picked);
+      setPersonaMessage(
+        picked
+          ? 'Custom bubble image saved on this phone.'
+          : 'No image picked. The "BD" badge stays.',
+      );
+    } finally {
+      setAvatarBusy(false);
+    }
+  }, [refreshNativeStatus]);
+
+  const handleResetAvatar = useCallback(async (): Promise<void> => {
+    setAvatarBusy(true);
+    try {
+      await floatingBridge.resetBubbleImage();
+      await refreshNativeStatus();
+      setPersonaError(false);
+      setPersonaMessage('Bubble icon reset to "BD".');
+    } finally {
+      setAvatarBusy(false);
+    }
+  }, [refreshNativeStatus]);
 
   const syncRuntimeSettings = useCallback(
     async (profile: FloatingProviderProfile): Promise<void> => {
@@ -1623,11 +1723,11 @@ export function ProviderPanel({
           styles.sectionLabel,
           { color: colors.textSecondary },
         ]}>
-        Persona and streaming
+        Persona, bubble and phone actions
       </Text>
       <InputField
         testID="settings-persona"
-        label="System prompt / persona (optional)"
+        label="Custom system prompt / persona (optional)"
         value={storeSettings.systemPrompt}
         onChangeText={text => {
           const next = normalizeSettings({
@@ -1637,14 +1737,137 @@ export function ProviderPanel({
           setSettings(next);
           persistSettings(next).catch(() => undefined);
         }}
-        placeholder="Leave empty to use DeviG's default personality."
+        placeholder="Leave empty to use the neutral BD Assistant default."
         multiline
         colors={colors}
       />
       <Text style={[styles.caption, { color: colors.textMuted }]}>
-        Leave empty to use the default DeviG persona: teasing, playful, helpful
-        and English only.
+        Leave empty to use the neutral default: {'"'}You are BD Assistant, a
+        helpful, concise, and reliable AI assistant.{'"'} A custom persona stays
+        on this phone. It is never added to a provider config export.
       </Text>
+      <View style={styles.modelActionRow}>
+        <SmallButton
+          testID="export-persona-button"
+          label="Export persona backup"
+          onPress={() => {
+            handleExportPersona().catch(() => undefined);
+          }}
+          colors={colors}
+        />
+        <SmallButton
+          testID="import-persona-button"
+          label="Import persona backup"
+          onPress={() => {
+            handleImportPersona().catch(() => undefined);
+          }}
+          colors={colors}
+        />
+      </View>
+      {personaMessage ? (
+        <Text
+          testID="persona-message"
+          style={[
+            styles.settingsMessage,
+            { color: personaError ? colors.error : colors.success },
+          ]}>
+          {personaMessage}
+        </Text>
+      ) : null}
+
+      <View style={styles.inlineRow}>
+        <View style={styles.permissionText}>
+          <Text style={[styles.rowTitle, { color: colors.text }]}>
+            Bubble image
+          </Text>
+          <Text style={[styles.caption, { color: colors.textMuted }]}>
+            {nativeStatus.customBubbleImage
+              ? 'Custom image on this phone'
+              : 'Default "BD" badge'}
+          </Text>
+        </View>
+      </View>
+      <View style={styles.modelActionRow}>
+        <SmallButton
+          testID="choose-bubble-image-button"
+          label="Choose custom bubble image"
+          onPress={() => {
+            handlePickAvatar().catch(() => undefined);
+          }}
+          colors={colors}
+          disabled={avatarBusy}
+        />
+        <SmallButton
+          testID="reset-bubble-image-button"
+          label={'Reset to "BD" icon'}
+          onPress={() => {
+            handleResetAvatar().catch(() => undefined);
+          }}
+          colors={colors}
+          disabled={avatarBusy || !nativeStatus.customBubbleImage}
+        />
+      </View>
+
+      <View style={styles.inlineRow}>
+        <View style={styles.permissionText}>
+          <Text style={[styles.rowTitle, { color: colors.text }]}>
+            Screen reader (optional)
+          </Text>
+          <Text style={[styles.caption, { color: colors.textMuted }]}>
+            {nativeStatus.accessibilityEnabled
+              ? 'On. The Read screen chip can read the current app.'
+              : 'Off. Turn on "OpenPhoneUse" in Android Settings → Accessibility to read the screen.'}
+          </Text>
+        </View>
+        <Switch
+          testID="accessibility-dummy-switch"
+          accessibilityLabel="Screen reader status"
+          value={nativeStatus.accessibilityEnabled}
+          onValueChange={() => floatingBridge.openAccessibilitySettings()}
+          trackColor={{ false: colors.border, true: colors.primary }}
+          thumbColor={
+            nativeStatus.accessibilityEnabled ? colors.onPrimary : colors.surfaceLight
+          }
+        />
+      </View>
+      <View style={styles.modelActionRow}>
+        <SmallButton
+          testID="open-accessibility-settings-button"
+          label="Open accessibility settings"
+          onPress={() => floatingBridge.openAccessibilitySettings()}
+          colors={colors}
+        />
+      </View>
+      <Text style={[styles.caption, { color: colors.textMuted }]}>
+        Setup hint: Android Settings → Accessibility → "BD Assistant screen
+        reader (Optional)" → Allow. Password fields are skipped, protected
+        screens are never read, and nothing is stored or sent on its own.
+      </Text>
+
+      <View style={styles.inlineRow}>
+        <View style={styles.permissionText}>
+          <Text style={[styles.rowTitle, { color: colors.text }]}>
+            Safe phone actions
+          </Text>
+          <Text style={[styles.caption, { color: colors.textMuted }]}>
+            Off by default. Lets BD Assistant tap, type, scroll, go Back / Home
+            or open an app only when you ask. Sensitive actions ask for
+            confirmation in the card first.
+          </Text>
+        </View>
+        <Switch
+          testID="screen-actions-switch"
+          accessibilityLabel="Safe phone actions"
+          value={screenActionsEnabled}
+          onValueChange={enabled => {
+            setScreenActionsEnabled(enabled);
+            floatingBridge.setScreenActionsEnabled(enabled);
+            persistScreenActionsEnabled(enabled).catch(() => undefined);
+          }}
+          trackColor={{ false: colors.border, true: colors.primary }}
+          thumbColor={screenActionsEnabled ? colors.onPrimary : colors.surfaceLight}
+        />
+      </View>
       <View style={styles.inlineRow}>
         <View style={styles.permissionText}>
           <Text style={[styles.rowTitle, { color: colors.text }]}>
