@@ -11,6 +11,19 @@ import { floatingBridge, isFloatingNativeAvailable } from './bridge';
 import { FloatingApiError, friendlyErrorMessage } from './errors';
 import { ModelPickerModal } from './ModelPickerModal';
 import { mergePickerModels } from './modelFilter';
+import {
+  loadCapabilityOverrides,
+  saveCapabilityOverrides,
+  toggleCapability,
+  type CapabilityOverrides,
+  type ModelCapabilityId,
+} from './modelCapabilities';
+import {
+  findModelCacheEntry,
+  loadModelCache,
+  saveModelCacheEntry,
+  type ModelCacheEntry,
+} from './modelCache';
 import { buildPersonaBackup, parsePersonaBackup } from './persona';
 import { useFloatingStore } from './floatingStore';
 import {
@@ -67,6 +80,8 @@ import {
   persistProviderState,
   persistScreenActionsEnabled,
   persistSettings,
+  readStorageValue,
+  writeStorageValue,
 } from './storage';
 import { panelStyles as styles } from './ProviderPanelStyles';
 import { Badge, Chip, InputField, SmallButton } from './ProviderUi';
@@ -84,6 +99,16 @@ interface ProviderPanelProps {
   onStatusMessage?: (message: string) => void;
 }
 
+
+/** Private on-device storage for capability overrides and the model cache. */
+const capabilityStorage = {
+  read: readStorageValue,
+  write: writeStorageValue,
+};
+const modelCacheStorage = {
+  read: readStorageValue,
+  write: writeStorageValue,
+};
 
 type ModelsState =
   | { status: 'idle'; count: number; cachedAt: number | null }
@@ -188,12 +213,66 @@ export function ProviderPanel({
   // space bar works. It is trimmed only when it is saved.
   const [personaDraft, setPersonaDraft] = useState(storeSettings.systemPrompt);
   const personaFocusedRef = useRef(false);
+  // Manual Images / Reasoning / Tools choices, saved per model id.
+  const [capabilityOverrides, setCapabilityOverrides] =
+    useState<CapabilityOverrides>({});
+  const [modelCacheEntries, setModelCacheEntries] = useState<ModelCacheEntry[]>(
+    [],
+  );
 
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const fetcherRef = useRef<AutoModelFetcher | null>(null);
   const skipDebounceRef = useRef(false);
   const lastLoadedKeyRef = useRef('');
+
+  // Load saved capability choices and the last model list once.
+  useEffect(() => {
+    let alive = true;
+    Promise.all([
+      loadCapabilityOverrides(capabilityStorage),
+      loadModelCache(modelCacheStorage),
+    ])
+      .then(([overrides, entries]) => {
+        if (!alive) {
+          return;
+        }
+        setCapabilityOverrides(overrides);
+        setModelCacheEntries(entries);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // A saved model list keeps "N models loaded" after a restart.
+  useEffect(() => {
+    if (!hydrated) {
+      return;
+    }
+    const profile = getActiveProfile(
+      useFloatingStore.getState().providerState,
+    );
+    const entry = findModelCacheEntry(
+      modelCacheEntries,
+      profile.baseUrl,
+      profile.protocol,
+    );
+    if (!entry || entry.models.length === 0) {
+      return;
+    }
+    setModelsState(previous =>
+      previous.count > 0
+        ? previous
+        : {
+            status: 'ready',
+            count: entry.models.length,
+            endpoint: '(saved)',
+            cachedAt: entry.checkedAt || null,
+          },
+    );
+  }, [modelCacheEntries, activeId, hydrated]);
 
   // Load the active profile into the form when it changes or after hydrate.
   useEffect(() => {
@@ -269,6 +348,17 @@ export function ProviderPanel({
         checkedAt,
       );
       const profile = next.profiles.find(item => item.id === profileId);
+      if (profile) {
+        // Keep the count even when the profile write is slow or fails.
+        saveModelCacheEntry(modelCacheStorage, {
+          baseUrl: profile.baseUrl,
+          protocol: profile.protocol,
+          models,
+          checkedAt,
+        })
+          .then(entries => setModelCacheEntries(entries))
+          .catch(() => undefined);
+      }
       let autoModel = '';
       if (profile && !normalizeModel(profile.model) && models.length > 0) {
         autoModel = pickDefaultModel(models);
@@ -825,7 +915,8 @@ export function ProviderPanel({
         model: sanitized.model,
         protocol: sanitized.protocol,
         customHeaders: sanitized.customHeaders,
-        timeoutMs: sanitized.timeoutMs,
+        // Keep Test connection short: 12 s total instead of a 25 s hang.
+        timeoutMs: Math.min(sanitized.timeoutMs, 12000),
       });
       handleModelsLoaded(
         sanitized.id,
@@ -840,7 +931,9 @@ export function ProviderPanel({
         setConnectionError('');
         setFormMessageError(false);
         setTestMessage(
-          `Connected · ${result.models.length} models loaded. Key check passed (reply: "${result.chatReply ?? 'OK'}").`,
+          `Connected · ${result.models.length} models loaded in ${Math.round(
+            (result.elapsedMs ?? 0) / 1000,
+          )} s. Key check passed (reply: "${result.chatReply ?? 'OK'}").`,
         );
         setTestError(false);
       } else {
@@ -1122,6 +1215,22 @@ export function ProviderPanel({
     [setSettings],
   );
 
+
+  const handleToggleCapability = useCallback(
+    (modelId: string, capability: ModelCapabilityId): void => {
+      const model =
+        pickerModels.find(item => item.id === modelId) ?? { id: modelId };
+      const next = toggleCapability(capabilityOverrides, model, capability);
+      setCapabilityOverrides(next);
+      saveCapabilityOverrides(next, capabilityStorage).catch(() => undefined);
+      const resolved = next[modelId]?.[capability];
+      setFormMessage(
+        `${capability} set to ${resolved ? 'on' : 'off'} for ${modelId}.`,
+      );
+      setFormMessageError(false);
+    },
+    [capabilityOverrides, pickerModels],
+  );
 
   const modelsLoading = modelsState.status === 'loading';
   const activeKeyMissing =
@@ -1630,10 +1739,10 @@ export function ProviderPanel({
           label={
             testing
               ? 'Models: checking…'
-              : testModelsOk === true
-                ? `Models: Connected · ${cachedCount || pickerModels.length} models loaded`
-                : testModelsOk === false
-                  ? 'Models: failed'
+              : testModelsOk === false
+                ? 'Models: failed'
+                : cachedCount || pickerModels.length
+                  ? `Models: Connected · ${cachedCount || pickerModels.length} models loaded`
                   : 'Models: not tested'
           }
           colors={colors}
@@ -1972,6 +2081,8 @@ export function ProviderPanel({
         onToggleFavorite={favorite => {
           handleToggleFavorite(favorite).catch(() => undefined);
         }}
+        capabilities={capabilityOverrides}
+        onToggleCapability={handleToggleCapability}
         colors={colors}
       />
     </View>

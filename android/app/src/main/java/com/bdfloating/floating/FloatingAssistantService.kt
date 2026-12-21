@@ -15,6 +15,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -42,9 +43,12 @@ import kotlin.math.roundToInt
 /**
  * Foreground service that owns every overlay window:
  *   - OverlayBubbleView (always while running)
- *   - OverlayDismissTargetView (only while dragging)
+ *   - OverlayPetPillView (beside the minimized bubble while busy or speaking)
  *   - OverlayAssistantCardView (only while expanded)
- *   - OverlayQuickMenuView (only while the long-press menu is open)
+ *   - OverlayQuickMenuView (only while the double-tap menu is open)
+ *
+ * There is no drag-to-X close target: dragging only snaps to an edge.
+ * Hide and Stop live in the quick menu and the notification.
  *
  * Started only from the visible Activity through FloatingAssistantModule.
  * Uses FOREGROUND_SERVICE_TYPE_SPECIAL_USE on Android 14+.
@@ -69,10 +73,15 @@ class FloatingAssistantService :
     private const val NOTIFY_THROTTLE_MS = 400L
     private const val STOP_SAFETY_MS = 2500L
 
+    /** The Pet pill hides this long after the answer or speech ends. */
+    private const val PET_PILL_HIDE_MS = 5000L
+
     const val PREFS_NAME = "bd_floating_assistant_prefs"
     const val KEY_SCREEN_ACTIONS = "screen_actions_enabled"
     const val KEY_WEB_SEARCH = "web_search_enabled"
     const val KEY_WEB_SEARCH_MODE = "web_search_mode"
+    const val KEY_BUBBLE_SIZE = "bubble_size_dp"
+    const val KEY_BUBBLE_OPACITY = "bubble_opacity"
 
     @Volatile
     var instance: FloatingAssistantService? = null
@@ -99,8 +108,8 @@ class FloatingAssistantService :
   private var bubbleParams: WindowManager.LayoutParams? = null
   private var cardView: OverlayAssistantCardView? = null
   private var cardParams: WindowManager.LayoutParams? = null
-  private var dismissView: OverlayDismissTargetView? = null
-  private var dismissParams: WindowManager.LayoutParams? = null
+  private var petPillView: OverlayPetPillView? = null
+  private var petPillParams: WindowManager.LayoutParams? = null
   private var quickMenuView: OverlayQuickMenuView? = null
   private var quickMenuShown = false
   private var captionView: OverlayCaptionView? = null
@@ -109,7 +118,12 @@ class FloatingAssistantService :
 
   private var cardShown = false
   private var foregroundStarted = false
-  private var dismissHovered = false
+  private var bubbleSizeDp = OverlayBubbleView.DEFAULT_SIZE_DP
+  private var bubbleOpacity = 1f
+  private var lastImeBottom = 0
+  /** Hold-to-talk and card-minimized asks speak the reply instead of opening. */
+  private var speakReplyWhenDone = false
+  private var shuttingDown = false
   private var dragOffsetX = 0f
   private var dragOffsetY = 0f
   private var snapAnimator: ValueAnimator? = null
@@ -139,6 +153,12 @@ class FloatingAssistantService :
   private var holdActive = false
   private var holdTranscript = ""
   private var holdScreenContext = ""
+
+  /** Pet pill auto-hides a few seconds after the answer or speech ends. */
+  private val petPillHideRunnable = Runnable { hidePetPill(fade = true) }
+
+  /** Re-run the keyboard shift after a layout pass, so heights are real. */
+  private val imeRunnable = Runnable { applyImeShift() }
 
   private val stopSafetyRunnable = Runnable {
     if (isGenerating) {
@@ -216,6 +236,7 @@ class FloatingAssistantService :
     super.onCreate()
     instance = this
     windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+    readBubbleAppearance()
     createNotificationChannel()
     application.registerComponentCallbacks(configCallbacks)
   }
@@ -334,15 +355,20 @@ class FloatingAssistantService :
     else -> "Ready. Tap to open."
   }
 
+  /**
+   * Update throttle key. The hidden state is part of the key, so hiding the
+   * bubble always posts a fresh notification with its `Show bubble` action.
+   */
+  private fun notificationKey(): String =
+    if (bubbleHidden) "hidden" else notificationStatusText()
+
   private fun buildNotification(): Notification {
-    val statusText = notificationStatusText()
     val builder = NotificationCompat.Builder(
       this,
       FloatingAssistantNotifications.CHANNEL_ID,
     )
       .setSmallIcon(R.drawable.ic_floating_notification)
       .setContentTitle(FloatingNotifyText.title(null, "BD Assistant"))
-      .setContentText(statusText)
       .setPriority(NotificationCompat.PRIORITY_LOW)
       .setCategory(NotificationCompat.CATEGORY_SERVICE)
       .setOngoing(true)
@@ -350,15 +376,26 @@ class FloatingAssistantService :
       .setShowWhen(false)
 
     if (bubbleHidden) {
-      // The notification body restores the hidden bubble at once.
-      builder.setContentIntent(servicePendingIntent(ACTION_SHOW_BUBBLE, requestCode = 4))
+      // The body restores the bubble at once; only Show bubble and Stop stay.
+      builder.setContentText("Bubble hidden. Tap Show bubble to restore.")
+      builder.setContentIntent(
+        servicePendingIntent(ACTION_SHOW_BUBBLE, requestCode = 4),
+      )
       builder.addAction(
         0,
         "Show bubble",
         servicePendingIntent(ACTION_SHOW_BUBBLE, requestCode = 4),
       )
+      builder.addAction(
+        0,
+        "Stop",
+        servicePendingIntent(ACTION_STOP, requestCode = 1),
+      )
+      return builder.build()
     }
-    val launchIntent = if (bubbleHidden) null else packageManager.getLaunchIntentForPackage(packageName)
+
+    builder.setContentText(notificationStatusText())
+    val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
     if (launchIntent != null) {
       launchIntent.addFlags(
         Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT,
@@ -408,7 +445,7 @@ class FloatingAssistantService :
       return
     }
     val now = SystemClock.elapsedRealtime()
-    val wait = notifyThrottle.waitFor(notificationStatusText(), now) ?: return
+    val wait = notifyThrottle.waitFor(notificationKey(), now) ?: return
     mainHandler.removeCallbacks(notifyRunnable)
     if (wait <= 0L) {
       postNotificationNow()
@@ -421,7 +458,7 @@ class FloatingAssistantService :
     if (!foregroundStarted) {
       return
     }
-    notifyThrottle.posted(notificationStatusText(), SystemClock.elapsedRealtime())
+    notifyThrottle.posted(notificationKey(), SystemClock.elapsedRealtime())
     runCatching {
       val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
       manager.notify(FloatingAssistantNotifications.ID_OVERLAY, buildNotification())
@@ -477,6 +514,8 @@ class FloatingAssistantService :
       this.palette = this@FloatingAssistantService.palette
       listener = this@FloatingAssistantService
     }
+    bubble.bubbleSizeDp = bubbleSizeDp
+    bubble.alpha = bubbleOpacity
     val size = bubble.bubbleSizePx
     val params = WindowManager.LayoutParams(
       size,
@@ -514,8 +553,58 @@ class FloatingAssistantService :
     }
     bubbleView?.palette = palette
     cardView?.applyPalette(palette)
-    dismissView?.palette = palette
     quickMenuView?.applyPalette(palette)
+  }
+
+  private fun readBubbleAppearance() {
+    val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    bubbleSizeDp = prefs
+      .getInt(KEY_BUBBLE_SIZE, OverlayBubbleView.DEFAULT_SIZE_DP)
+      .coerceIn(OverlayBubbleView.MIN_SIZE_DP, OverlayBubbleView.MAX_SIZE_DP)
+    bubbleOpacity = prefs.getFloat(KEY_BUBBLE_OPACITY, 1f).coerceIn(0.4f, 1f)
+  }
+
+  /**
+   * Apply size (44-76 dp) and opacity (0.4-1) from the app screen at once.
+   * Same limits as `src/floating/bubbleSettings.ts`.
+   */
+  fun applyBubbleAppearance(sizeDp: Int, opacity: Float) {
+    mainHandler.post {
+      bubbleSizeDp = sizeDp.coerceIn(
+        OverlayBubbleView.MIN_SIZE_DP,
+        OverlayBubbleView.MAX_SIZE_DP,
+      )
+      bubbleOpacity = opacity.coerceIn(0.4f, 1f)
+      getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .putInt(KEY_BUBBLE_SIZE, bubbleSizeDp)
+        .putFloat(KEY_BUBBLE_OPACITY, bubbleOpacity)
+        .apply()
+      val view = bubbleView ?: return@post
+      val params = bubbleParams ?: return@post
+      view.bubbleSizeDp = bubbleSizeDp
+      view.alpha = bubbleOpacity
+      val bounds = screenBounds()
+      val size = view.bubbleSizePx
+      params.width = size
+      params.height = size
+      params.x = FloatingAssistantGeometry.snapX(
+        params.x + size / 2,
+        bounds.width,
+        size,
+      )
+      params.y = FloatingAssistantGeometry.clampY(
+        params.y,
+        bounds.topInset,
+        bounds.bottomInset,
+        bounds.height,
+        size,
+      )
+      updateViewLayoutSafely(view, params)
+      if (petPillView != null) {
+        positionPetPill()
+      }
+    }
   }
 
   /** Called by the native module when the React Native theme toggle changes. */
@@ -576,7 +665,6 @@ class FloatingAssistantService :
     val params = bubbleParams ?: return
     dragOffsetX = rawX - params.x
     dragOffsetY = rawY - params.y
-    showDismissTarget()
   }
 
   override fun onBubbleDragMove(rawX: Float, rawY: Float) {
@@ -593,17 +681,17 @@ class FloatingAssistantService :
       size,
     )
     bubbleView?.let { updateViewLayoutSafely(it, params) }
-    updateDismissHover()
+    if (petPillView != null) {
+      positionPetPill()
+    }
   }
 
+  /** Dragging only snaps to the near edge. Hide and Stop are in the menu. */
   override fun onBubbleDragEnd(rawX: Float, rawY: Float) {
-    val dropped = isOverDismissTarget()
-    removeDismissTarget()
-    if (dropped) {
-      stopOverlayAndSelf(emitClose = true)
-      return
-    }
     snapBubble(animate = true)
+    if (petPillView != null) {
+      mainHandler.post { positionPetPill() }
+    }
   }
 
   private fun snapBubble(animate: Boolean) {
@@ -647,110 +735,111 @@ class FloatingAssistantService :
   }
 
   // ---------------------------------------------------------------------------
-  // Dismiss target
+  // Pet status pill (AntiGem style)
   // ---------------------------------------------------------------------------
 
-  private fun showDismissTarget() {
-    if (dismissView != null) {
+  /** Pill text: busy states, else a short preview of the newest reply. */
+  private fun petPillText(): String {
+    if (shuttingDown || cardShown || bubbleHidden || bubbleView == null) {
+      return ""
+    }
+    return when {
+      isGenerating ->
+        if (bubbleView?.statusState == "searching") "Searching web…" else "Thinking…"
+      bubbleView?.statusState == "speaking" -> "Speaking…"
+      else -> FloatingNotifyText.replyPreview(lastReplyText)
+    }
+  }
+
+  /** Show or hide the pill for the current state. */
+  private fun refreshPetPill() {
+    val text = petPillText()
+    mainHandler.removeCallbacks(petPillHideRunnable)
+    if (text.isEmpty()) {
+      hidePetPill(fade = false)
       return
     }
+    if (!showPetPill(text)) {
+      return
+    }
+    val busy = isGenerating || bubbleView?.statusState == "speaking"
+    if (!busy) {
+      mainHandler.postDelayed(petPillHideRunnable, PET_PILL_HIDE_MS)
+    }
+  }
+
+  private fun showPetPill(text: String): Boolean {
     val bounds = screenBounds()
-    val view = OverlayDismissTargetView(this).apply {
-      palette = this@FloatingAssistantService.palette
-      alpha = 0f
-      scaleX = 0.7f
-      scaleY = 0.7f
+    if (petPillView == null) {
+      val view = OverlayPetPillView(this)
+      val params = WindowManager.LayoutParams(
+        WindowManager.LayoutParams.WRAP_CONTENT,
+        WindowManager.LayoutParams.WRAP_CONTENT,
+        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+          WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+        PixelFormat.TRANSLUCENT,
+      ).apply {
+        gravity = Gravity.TOP or Gravity.START
+        x = bounds.width
+        y = bounds.topInset
+      }
+      try {
+        windowManager.addView(view, params)
+      } catch (_: Throwable) {
+        return false
+      }
+      petPillView = view
+      petPillParams = params
     }
-    val size = view.targetSizePx
-    val params = WindowManager.LayoutParams(
-      size,
-      size,
-      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-      PixelFormat.TRANSLUCENT,
-    ).apply {
-      gravity = Gravity.TOP or Gravity.START
-      x = ((bounds.width - size) / 2).coerceAtLeast(0)
-      y = (bounds.height - bounds.bottomInset - size - dp(24)).coerceAtLeast(bounds.topInset)
-    }
-    try {
-      windowManager.addView(view, params)
-    } catch (_: Throwable) {
+    val view = petPillView ?: return false
+    view.maxWidth = dp(OverlayPetPillView.MAX_WIDTH_DP)
+    view.setPillText(text)
+    positionPetPill()
+    view.post { positionPetPill() }
+    return true
+  }
+
+  /** Inward side of the screen: right of a left bubble, left of a right one. */
+  private fun positionPetPill() {
+    val view = petPillView ?: return
+    val params = petPillParams ?: return
+    val bubble = bubbleParams ?: return
+    val bubbleSize = bubbleView?.bubbleSizePx ?: return
+    val bounds = screenBounds()
+    val pillWidth = view.width.coerceAtLeast(dp(60))
+    val pillHeight = view.height.coerceAtLeast(dp(32))
+    val gap = dp(8)
+    val onLeft = bubble.x + bubbleSize / 2 < bounds.width / 2
+    val rawX = if (onLeft) bubble.x + bubbleSize + gap else bubble.x - pillWidth - gap
+    params.x = FloatingAssistantGeometry.clamp(
+      rawX,
+      0,
+      (bounds.width - pillWidth).coerceAtLeast(0),
+    )
+    val centered = bubble.y + (bubbleSize - pillHeight) / 2
+    params.y = FloatingAssistantGeometry.clamp(
+      centered,
+      bounds.topInset,
+      (bounds.height - bounds.bottomInset - pillHeight).coerceAtLeast(bounds.topInset),
+    )
+    updateViewLayoutSafely(view, params)
+  }
+
+  private fun hidePetPill(fade: Boolean) {
+    mainHandler.removeCallbacks(petPillHideRunnable)
+    val view = petPillView
+    petPillView = null
+    petPillParams = null
+    if (view == null) {
       return
     }
-    dismissView = view
-    dismissParams = params
-    dismissHovered = false
-    view.animate()
-      .alpha(1f)
-      .scaleX(1f)
-      .scaleY(1f)
-      .setDuration(140)
-      .start()
-  }
-
-  private fun removeDismissTarget() {
-    val view = dismissView ?: return
-    view.animate().cancel()
-    runCatching { windowManager.removeView(view) }
-    dismissView = null
-    dismissParams = null
-    dismissHovered = false
-  }
-
-  private data class DismissGeometry(
-    val bubbleCenterX: Int,
-    val bubbleCenterY: Int,
-    val targetCenterX: Int,
-    val targetCenterY: Int,
-    val targetSize: Int,
-  )
-
-  private fun dismissGeometry(): DismissGeometry? {
-    val target = dismissParams ?: return null
-    val view = dismissView ?: return null
-    val bubble = bubbleParams ?: return null
-    val bubbleSize = bubbleView?.bubbleSizePx ?: return null
-    return DismissGeometry(
-      bubbleCenterX = bubble.x + bubbleSize / 2,
-      bubbleCenterY = bubble.y + bubbleSize / 2,
-      targetCenterX = target.x + view.targetSizePx / 2,
-      targetCenterY = target.y + view.targetSizePx / 2,
-      targetSize = view.targetSizePx,
-    )
-  }
-
-  private fun updateDismissHover() {
-    val view = dismissView ?: return
-    val geometry = dismissGeometry() ?: return
-    val distance = FloatingAssistantGeometry.distancePx(
-      geometry.bubbleCenterX,
-      geometry.bubbleCenterY,
-      geometry.targetCenterX,
-      geometry.targetCenterY,
-    )
-    val nearRadius = geometry.targetSize * 1.3f
-    val fullRadius = geometry.targetSize * 0.55f
-    val amount = FloatingAssistantGeometry.hoverAmount(distance, nearRadius, fullRadius)
-    view.hoverAmount = amount
-    val nowHovered = amount >= 0.65f
-    if (nowHovered && !dismissHovered) {
-      bubbleView?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    if (!fade) {
+      runCatching { windowManager.removeView(view) }
+      return
     }
-    dismissHovered = nowHovered
-  }
-
-  private fun isOverDismissTarget(): Boolean {
-    val geometry = dismissGeometry() ?: return false
-    return FloatingAssistantGeometry.isInsideDismissTarget(
-      geometry.bubbleCenterX,
-      geometry.bubbleCenterY,
-      geometry.targetCenterX,
-      geometry.targetCenterY,
-      geometry.targetSize * 0.85f,
-    )
+    view.fadeOut { runCatching { windowManager.removeView(view) } }
   }
 
   // ---------------------------------------------------------------------------
@@ -847,7 +936,7 @@ class FloatingAssistantService :
     }
     hideQuickMenu()
     hideCardWindow()
-    removeDismissTarget()
+    hidePetPill(fade = false)
     hideCaption()
     val bubble = bubbleView
     if (bubble != null) {
@@ -968,15 +1057,24 @@ class FloatingAssistantService :
         false
       }
     }
-    // Keep the horizontal action bar above the keyboard.
+    // Keep the input box and the whole action bar above the keyboard.
     view.setOnApplyWindowInsetsListener { _, insets ->
       val imeBottom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         insets.getInsets(WindowInsets.Type.ime()).bottom
       } else {
         0
       }
-      mainHandler.post { applyImeShift(imeBottom) }
+      lastImeBottom = imeBottom
+      mainHandler.removeCallbacks(imeRunnable)
+      mainHandler.post(imeRunnable)
       insets
+    }
+    // Heights are only real after a layout pass, so re-run the shift then.
+    view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+      if (cardShown) {
+        mainHandler.removeCallbacks(imeRunnable)
+        mainHandler.post(imeRunnable)
+      }
     }
 
     val params = cardLayoutParams(screenBounds())
@@ -988,6 +1086,8 @@ class FloatingAssistantService :
     cardParams = params
     cardShown = true
     setCardFocusable(true)
+    hidePetPill(fade = false)
+    view.requestApplyInsets()
   }
 
   private fun hideCardWindow() {
@@ -999,6 +1099,8 @@ class FloatingAssistantService :
     }
     cardShown = false
     cardParams = null
+    lastImeBottom = 0
+    refreshPetPill()
   }
 
   private fun toggleCard() {
@@ -1028,9 +1130,8 @@ class FloatingAssistantService :
       }
     }
 
-    if (dismissView != null) {
-      removeDismissTarget()
-      showDismissTarget()
+    if (petPillView != null) {
+      positionPetPill()
     }
 
     captionParams?.let { params ->
@@ -1039,8 +1140,26 @@ class FloatingAssistantService :
     }
   }
 
+  /**
+   * IME height right now: window insets first, the visible display frame as a
+   * fallback for overlay windows that report no insets.
+   */
+  private fun currentImeBottom(view: View, bounds: ScreenBounds): Int {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      val fromInsets =
+        view.rootWindowInsets?.getInsets(WindowInsets.Type.ime())?.bottom ?: 0
+      if (fromInsets > 0) {
+        return fromInsets
+      }
+    }
+    val frame = Rect()
+    view.getWindowVisibleDisplayFrame(frame)
+    val hidden = bounds.height - frame.bottom
+    return if (hidden > bounds.height * 0.12f) hidden else 0
+  }
+
   /** Move the card above the IME and shrink the reply viewport to fit. */
-  private fun applyImeShift(imeBottom: Int) {
+  private fun applyImeShift() {
     if (!cardShown) {
       return
     }
@@ -1048,15 +1167,18 @@ class FloatingAssistantService :
     val params = cardParams ?: return
     val bounds = screenBounds()
     val baseY = bounds.topInset + dp(10)
+    val imeBottom = currentImeBottom(view, bounds)
+    lastImeBottom = imeBottom
+    val keyboardOpen = imeBottom > 0
     view.setReplyHeightPx(
-      if (imeBottom > 0) {
-        (bounds.height * 0.18f).toInt()
+      if (keyboardOpen) {
+        minOf(dp(132), (bounds.height * 0.2f).toInt()).coerceAtLeast(dp(72))
       } else {
         (bounds.height * 0.34f).toInt()
       },
     )
     val height = view.height
-    val targetY = if (imeBottom > 0 && height > 0) {
+    val targetY = if (keyboardOpen && height > 0) {
       (bounds.height - imeBottom - height - dp(8)).coerceAtLeast(bounds.topInset + dp(4))
     } else {
       baseY
@@ -1075,11 +1197,12 @@ class FloatingAssistantService :
     startAsk(prompt)
   }
 
-  private fun startAsk(prompt: String) {
+  private fun startAsk(prompt: String, speakWhenDone: Boolean = false) {
     val clean = prompt.trim()
     if (clean.isEmpty()) {
       return
     }
+    speakReplyWhenDone = speakWhenDone
     mainHandler.removeCallbacks(stopSafetyRunnable)
     if (isGenerating) {
       emitEvent(FloatingAssistantEvents.STOP, Arguments.createMap())
@@ -1145,6 +1268,7 @@ class FloatingAssistantService :
 
   private fun clearTranscriptState() {
     mainHandler.removeCallbacks(stopSafetyRunnable)
+    speakReplyWhenDone = false
     activeRequestId = ""
     pendingPrompt = null
     liveReply = ""
@@ -1552,21 +1676,31 @@ class FloatingAssistantService :
     if (bubbleHidden) {
       showBubbleFromNotification()
     }
-    showCard()
+    // Windowless: the card never opens. The bubble stays minimized and the
+    // answer is spoken aloud when it arrives.
+    hideCardWindow()
     screenContext = capturedContext
     if (spoken.isEmpty()) {
-      cardView?.setStatus(
-        if (capturedContext.isNotEmpty()) {
-          "Read the screen. Hold the bubble and speak to ask about it."
-        } else {
-          "I did not catch that. Hold the bubble and speak."
-        },
-        true,
-      )
+      if (capturedContext.isNotEmpty()) {
+        cardView?.setStatus(
+          "Read the screen. Hold the bubble and speak to ask about it.",
+          true,
+        )
+      }
+      showPetPillHint("I did not catch that. Hold the bubble and speak.")
       return
     }
     cardView?.setInputText("")
-    startAsk(spoken)
+    startAsk(spoken, speakWhenDone = true)
+  }
+
+  /** Short pill message with the usual auto-hide. */
+  private fun showPetPillHint(message: String) {
+    if (!showPetPill(message)) {
+      return
+    }
+    mainHandler.removeCallbacks(petPillHideRunnable)
+    mainHandler.postDelayed(petPillHideRunnable, PET_PILL_HIDE_MS)
   }
 
   private fun showCaptionPill() {
@@ -1639,6 +1773,24 @@ class FloatingAssistantService :
     cardView?.setReplyText(buildTranscriptText())
     cardView?.updatePlayback(0.0, 0.0, false)
     setBubbleStateInternal("idle")
+    // A minimized ask (hold-to-talk, or the user collapsed the card while
+    // thinking) speaks the answer and never re-opens the card.
+    val speakAloud = speakReplyWhenDone || !cardShown
+    speakReplyWhenDone = false
+    if (speakAloud && clean.isNotEmpty()) {
+      speakReplyAloud(clean)
+    }
+  }
+
+  /** Ask the host to speak the reply with Android system TTS. */
+  private fun speakReplyAloud(text: String) {
+    emitEvent(
+      FloatingAssistantEvents.SPEAK,
+      Arguments.createMap().apply {
+        putString("requestId", "reply-${UUID.randomUUID()}")
+        putString("text", text)
+      },
+    )
   }
 
   fun showAskError(requestId: String, message: String) {
@@ -1655,6 +1807,7 @@ class FloatingAssistantService :
     liveReply = ""
     lastReplyText = ""
     isGenerating = false
+    speakReplyWhenDone = false
     cardView?.setGenerating(false)
     cardView?.setStatus("", false)
     cardView?.setReplyText(buildTranscriptText())
@@ -1668,6 +1821,8 @@ class FloatingAssistantService :
 
   fun markPlaybackStopped() {
     cardView?.updatePlayback(0.0, 0.0, false)
+    // Speech is over: show the reply preview, then auto-hide the pill.
+    refreshPetPill()
   }
 
   fun setBubbleState(state: String) {
@@ -1686,6 +1841,7 @@ class FloatingAssistantService :
     val changed = bubbleView?.statusState != clean
     bubbleView?.statusState = clean
     setCharacterStateInternal(clean)
+    refreshPetPill()
     if (changed || state == "idle") {
       updateNotification()
     }
@@ -1942,10 +2098,11 @@ class FloatingAssistantService :
   }
 
   private fun removeAllOverlayViews() {
+    shuttingDown = true
     snapAnimator?.cancel()
     snapAnimator = null
     hideQuickMenu()
-    removeDismissTarget()
+    hidePetPill(fade = false)
     hideCaption()
     hideCardWindow()
     val bubble = bubbleView

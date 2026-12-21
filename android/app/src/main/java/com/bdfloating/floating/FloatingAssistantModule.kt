@@ -689,6 +689,17 @@ class FloatingAssistantModule(
     }
   }
 
+  /** Apply the Pet bubble size (dp) and opacity (0.4 - 1) right away. */
+  @ReactMethod
+  fun setBubbleAppearance(sizeDp: Double, opacity: Double) {
+    val safeSize =
+      if (sizeDp.isFinite()) sizeDp.toInt() else OverlayBubbleView.DEFAULT_SIZE_DP
+    val safeOpacity = if (opacity.isFinite()) opacity.toFloat() else 1f
+    mainHandler.post {
+      FloatingAssistantService.instance?.applyBubbleAppearance(safeSize, safeOpacity)
+    }
+  }
+
   /** Read the last share-sheet text once. */
   @ReactMethod
   fun consumeSharedText(promise: Promise) {

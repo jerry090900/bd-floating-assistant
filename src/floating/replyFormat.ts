@@ -10,11 +10,12 @@ const FENCE = /```[a-zA-Z0-9_-]*\s*\n?([\s\S]*?)```/g;
 const INLINE_CODE = /`([^`\n]+)`/g;
 const IMAGE = /!\[([^\]]*)\]\([^)]*\)/g;
 const LINK = /\[([^\]]+)\]\(([^)]*)\)/g;
-const HEADING = /^[ \t]{0,3}#{1,6}[ \t]+/gm;
+const HEADING = /^[ \t]{0,3}#{1,6}[ \t]*/gm;
 const TRAILING_HASHES = /[ \t]+#{1,6}[ \t]*$/gm;
-const BOLD = /\*\*([^*]+)\*\*/g;
+const BOLD = /\*\*([\s\S]+?)\*\*/g;
 const BOLD_UNDERSCORE = /__([^_]+)__/g;
 const ITALIC_STAR = /(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/g;
+const ITALIC_UNDERSCORE = /(^|[\s(])_([^_\n]+)_(?=[\s).,;:!?]|$)/g;
 const STRIKE = /~~([^~]+)~~/g;
 const BULLET = /^[ \t]*[-*+][ \t]+/gm;
 const QUOTE = /^[ \t]{0,3}>[ \t]?/gm;
@@ -35,6 +36,7 @@ export function markdownToDisplayText(input: string): string {
   text = text.replace(BOLD, '$1');
   text = text.replace(BOLD_UNDERSCORE, '$1');
   text = text.replace(ITALIC_STAR, '$1$2');
+  text = text.replace(ITALIC_UNDERSCORE, '$1$2');
   text = text.replace(STRIKE, '$1');
   text = text.replace(BULLET, '\u2022 ');
   text = text.replace(QUOTE, '');
@@ -50,5 +52,5 @@ export function markdownToDisplayText(input: string): string {
 
 /** True when the text still shows raw Markdown markers. */
 export function hasRawMarkdown(text: string): boolean {
-  return /\*\*|^#{1,6}\s|`/.test(text);
+  return /\*\*|^#{1,6}\s?|`/.test(text);
 }

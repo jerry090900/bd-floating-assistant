@@ -25,8 +25,10 @@ import kotlin.math.hypot
  * Gestures, coordinated here so they never fight:
  * - single tap: open/close the expanded card
  * - double tap: quick actions menu (includes Hide)
- * - press and hold: live voice + screen caption, release sends the prompt
- * - drag: move (service handles snap + dismiss target)
+ * - press and hold: live voice + screen caption, release asks and speaks
+ * - drag: move (the service snaps it to the nearest screen edge)
+ *
+ * Size and opacity are owned by the service (`applyBubbleAppearance`).
  */
 class OverlayBubbleView(context: Context) : View(context) {
 
@@ -59,7 +61,19 @@ class OverlayBubbleView(context: Context) : View(context) {
       }
     }
 
-  val bubbleSizePx: Int = dp(60)
+  /** Bubble diameter in dp: 44 – 76, default 56. Set by the service. */
+  var bubbleSizeDp: Int = DEFAULT_SIZE_DP
+    set(value) {
+      val next = value.coerceIn(MIN_SIZE_DP, MAX_SIZE_DP)
+      if (next != field) {
+        field = next
+        requestLayout()
+        invalidate()
+      }
+    }
+
+  val bubbleSizePx: Int
+    get() = dp(bubbleSizeDp)
 
   private val density = resources.displayMetrics.density
   private val circlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -181,6 +195,9 @@ class OverlayBubbleView(context: Context) : View(context) {
     val cy = height / 2f
     val center = minOf(cx, cy)
     val radius = (center - dp(4)).coerceAtLeast(1f)
+
+    // Keep the "BD" label in proportion with the bubble size.
+    labelPaint.textSize = sp(bubbleSizeDp * 0.27f)
 
     val avatar = avatarBitmap
     if (avatar != null) {
@@ -351,5 +368,11 @@ class OverlayBubbleView(context: Context) : View(context) {
     super.performClick()
     listener?.onBubbleTap()
     return true
+  }
+
+  companion object {
+    const val MIN_SIZE_DP = 44
+    const val MAX_SIZE_DP = 76
+    const val DEFAULT_SIZE_DP = 56
   }
 }

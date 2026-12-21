@@ -19,11 +19,13 @@ object FloatingReplyFormat {
   private val IMAGE = Regex("!\\[([^\\]]*)\\]\\([^)]*\\)")
   private val SOURCE_CHIP = Regex("\\[(\\d+)]\\(([^)\\s]+)\\)")
   private val LINK = Regex("\\[([^\\]]+)]\\(([^)]*)\\)")
-  private val HEADING = Regex("^[ \\t]{0,3}#{1,6}[ \\t]+", RegexOption.MULTILINE)
+  // Headings may omit the space ("###Title"), and bold may span lines.
+  private val HEADING = Regex("^[ \\t]{0,3}#{1,6}[ \\t]*", RegexOption.MULTILINE)
   private val TRAILING_HASHES = Regex("[ \\t]+#{1,6}[ \\t]*$", RegexOption.MULTILINE)
-  private val BOLD = Regex("\\*\\*([^*]+)\\*\\*")
+  private val BOLD = Regex("\\*\\*([\\s\\S]+?)\\*\\*")
   private val BOLD_UNDERSCORE = Regex("__([^_]+)__")
   private val ITALIC_STAR = Regex("(^|[\\s(])\\*([^*\\n]+)\\*(?=[\\s).,;:!?]|$)")
+  private val ITALIC_UNDERSCORE = Regex("(^|[\\s(])_([^_\\n]+)_(?=[\\s).,;:!?]|$)")
   private val STRIKE = Regex("~~([^~]+)~~")
   private val BULLET = Regex("^[ \\t]*[-*+][ \\t]+", RegexOption.MULTILINE)
   private val QUOTE = Regex("^[ \\t]{0,3}>[ \\t]?", RegexOption.MULTILINE)
@@ -77,6 +79,7 @@ object FloatingReplyFormat {
     text = BOLD.replace(text) { match -> match.groupValues[1] }
     text = BOLD_UNDERSCORE.replace(text) { match -> match.groupValues[1] }
     text = ITALIC_STAR.replace(text) { match -> match.groupValues[1] + match.groupValues[2] }
+    text = ITALIC_UNDERSCORE.replace(text) { match -> match.groupValues[1] + match.groupValues[2] }
     text = STRIKE.replace(text) { match -> match.groupValues[1] }
     text = BULLET.replace(text, "\u2022 ")
     text = QUOTE.replace(text, "")

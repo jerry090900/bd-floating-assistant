@@ -57,6 +57,7 @@ export interface FloatingAssistantNativeModule {
   performScreenAction(kind: string, argsJson?: string): void;
   setWebSearchEnabled(enabled: boolean): void;
   setWebSearchMode(mode: string): void;
+  setBubbleAppearance(sizeDp: number, opacity: number): void;
   prefillPrompt(prompt: string): void;
   getMemoryInfo(): Promise<MemoryInfo>;
   consumeSharedText(): Promise<string | null>;
@@ -382,6 +383,11 @@ export const floatingBridge = {
 
   setWebSearchMode(mode: string): void {
     getNative()?.setWebSearchMode(mode);
+  },
+
+  /** Apply the Pet bubble size (dp) and opacity (0.4 - 1) right away. */
+  setBubbleAppearance(sizeDp: number, opacity: number): void {
+    getNative()?.setBubbleAppearance(sizeDp, opacity);
   },
 
   /** Open the floating card with the text typed in, without sending it. */

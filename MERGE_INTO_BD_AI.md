@@ -44,7 +44,7 @@ Copy these folders from this repo into `jerry090900/BD-ai`:
    Kotlin files: `FloatingAssistantService.kt`, `OverlayAssistantCardView.kt`,
    `OverlayBubbleView.kt`, `OverlayQuickMenuView.kt` (now has **Switch
    provider**),
-   `OverlayDismissTargetView.kt`, `FloatingAssistantModule.kt`,
+   `OverlayPetPillView.kt`, `FloatingAssistantModule.kt`,
    `FloatingAssistantNetworkClient.kt`, `FloatingAssistantSecureStore.kt`,
    `FloatingAssistantTts.kt`, `FloatingAssistantVoiceInput.kt`,
    `FloatingAssistantAvatar.kt`, `FloatingScreenCompressor.kt`,
@@ -313,6 +313,9 @@ JS → native bridge calls (all in `FloatingAssistantModule`):
   client also parses Anthropic streaming (`content_block_delta`) and full
   `content` array replies, and handles Ollama's OpenAI-compatible endpoint.
 - Speech: `speakText(requestId, text)`, `stopSpeaking`
+- Pet bubble look: `setBubbleAppearance(sizeDp, opacity)` applies the bubble
+  size (44–76 dp) and opacity (0.4–1) at once; the service saves both in its
+  shared preferences (`bubble_size_dp`, `bubble_opacity`).
 - Web search: `setWebSearchMode('off'|'auto'|'on')` keeps the card chip in
   sync (`setWebSearchEnabled(true/false)` still works and maps to on/off). The
   chip emits `FloatingAssistantToggleWebSearch` (`{ mode, enabled }`) to the
@@ -542,16 +545,41 @@ Gradle, and deletes the temp file in an `if: always()` step.
 
 ## 8. Bubble gestures, notifications and system surfaces
 
+- **AntiGem "Pet" bubble:** there is no drag-to-`×` close target. Dragging only
+  moves the bubble and snaps it to the left or right edge; Hide and Stop live
+  in the quick menu and the notification. When the bubble is minimized and the
+  assistant is busy (or has a reply), `OverlayPetPillView` shows a small
+  `#CC111318` pill with white `#FFFFFF` text right beside the bubble on the
+  inward side: `Thinking…`, `Searching web…`, `Speaking…` or a 1–2 line
+  preview of the newest reply. It is touch-through and hides about 5 s after
+  speech ends. Position and text rules live in `src/floating/petPill.ts`.
+- **Bubble size and opacity:** the app screen has **Bubble size**
+  (44/52/56/64/76 dp, default 56) and **Bubble opacity** (40/60/80/100 %,
+  default 100 %). Both are saved under `bd.floating.bubble.v1` and pushed
+  immediately with `setBubbleAppearance(sizeDp, opacity)`; the service
+  re-snaps the bubble to its edge with the new size.
 - **Single tap** opens or closes the card. **Double tap** opens
-  `OverlayQuickMenuView` (now with **Hide bubble**). **Press and hold** reads the
+  `OverlayQuickMenuView` (with **Hide bubble**). **Press and hold** reads the
   screen with the accessibility service and starts live speech recognition.
 - While holding, `OverlayCaptionView` shows a `#CC111318` pill under the status
-  bar with white `#FFFFFF` live words (`Listening… <words>`). On release the
-  pill disappears, the card opens and the spoken prompt plus screen text is
-  sent to the active provider.
+  bar with white `#FFFFFF` live words (`Listening… <words>`).
+- **Windowless voice (hold to talk):** on release the pill disappears, the card
+  stays closed, the bubble stays minimized, the Pet pill shows `Thinking…` and
+  the spoken prompt plus screen text is sent to the active provider. When the
+  reply arrives it is spoken aloud with `FloatingAssistantTts`; tapping the
+  bubble later opens the card to read or copy links. No reply ever forces the
+  card open.
+- **Minimized reply:** if the user sends a prompt in the card and taps outside
+  to minimize while it is still thinking, the card stays minimized when the
+  reply arrives and the answer is spoken aloud. The rule (speak only while the
+  card is closed) is mirrored in `src/floating/petPill.ts`
+  (`shouldSpeakMinimizedReply`).
 - **Hide bubble** removes only the bubble window. The foreground service and
-  its notification stay, with a **Show bubble** action. Tapping the notification
-  body restores the bubble at once.
+  its notification stay. The ongoing notification then reads `Bubble hidden.
+  Tap Show bubble to restore.` with **Show bubble** and **Stop** actions only
+  (the notification throttle key includes the hidden state, so it always
+  posts). Tapping the notification body restores the bubble at once without
+  opening the app. Content rules live in `src/floating/overlayNotification.ts`.
 - Notification channel and IDs live in `FloatingAssistantNotifications.kt`:
   channel `bd_floating_assistant_overlay`, IDs **4100–4199** (overlay uses
   `4100`). This never collides with BD-ai's `4820` keep-alive service.
@@ -572,12 +600,32 @@ Gradle, and deletes the temp file in an `if: always()` step.
   `prefillPrompt()` and never sends silently. Add
   `FLAG_GRANT_READ_URI_PERMISSION` if you forward `EXTRA_STREAM` yourself.
 - Card replies are cleaned with `FloatingReplyFormat` (no raw `**`, `###` or
-  backticks) and source chips are compact: `Sources (2): [1] example.com ·
+  backticks; headings without a space and bold across lines are handled too)
+  and source chips are compact: `Sources (2): [1] example.com ·
   [2] example.org`, where each chip is tappable. `src/web/webResearch.ts`
   builds that one-line footer. The reply view scrolls to the first line of the
-  newest answer instead of the end.
-- Keyboard: the card listens for IME insets, moves itself above the keyboard
-  and shrinks the reply viewport, so the whole action bar stays tappable.
+  newest answer instead of the end. The app screen's **Last reply preview**
+  runs `markdownToDisplayText` as well.
+- Keyboard: the card listens for IME insets, re-runs the shift after every
+  layout pass (heights are only real then), falls back to
+  `getWindowVisibleDisplayFrame` when an overlay reports no insets, shrinks the
+  reply viewport to at most 132 dp and moves the card above the keyboard, so
+  the input box, **Send** and the whole action bar stay tappable.
+- **Model capability badges:** `Choose a model` shows compact **Images**,
+  **Reasoning** and **Tools** pills next to **FREE** and `128k ctx`. Detection
+  lives in `src/floating/modelCapabilities.ts`: `/models` metadata
+  (`supported_parameters` with `tools`/`tool_choice` or
+  `reasoning`/`include_reasoning`, `capabilities`, `input_modalities` /
+  `architecture.input_modalities` with `image`) plus model-ID hints. Tap a
+  badge to override it; overrides are saved on the phone under
+  `bd.floating.capabilities.v1` and win over detection.
+- **Model count:** the loaded list is saved twice (profile cache and
+  `bd.floating.models.v1` via `src/floating/modelCache.ts`), so
+  `Models: Connected · N models loaded` survives restarts and profile writes.
+- **Test connection:** models check ≤ 10 s, chat/key ping ≤ 8 s (12 s total),
+  keyless profiles skip the key ping, a 400/415/422/500 gets one retry with a
+  minimal probe body (`shouldRetryMinimalProbe`), and `api/v1` gateways also
+  try the version-free `/models` candidate.
 - Stop is immediate: the host resolves the turn at once (`stopState.ts` keeps a
   partial answer, otherwise fails with `Stopped.`), and the service has a 2.5 s
   safety reset, so the header never stays on `Stopping…`.

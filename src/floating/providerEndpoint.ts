@@ -240,6 +240,14 @@ export function buildModelEndpointCandidates(
   add(`${base}/models`, 'openai');
   if (!hasVersionPath) {
     add(`${base}/v1/models`, 'openai');
+  } else if (/^\/api\/v\d+(?:beta)?$/i.test(path)) {
+    // Gateways such as https://host/api/v1 often serve the list one level up,
+    // so try the version-free path too before giving up.
+    const withoutVersion = base.replace(/\/v\d+(?:beta)?(?:\/|$)/i, '');
+    if (withoutVersion && withoutVersion !== base) {
+      add(`${withoutVersion}/models`, 'openai');
+      add(`${withoutVersion}/v1/models`, 'openai');
+    }
   }
   return candidates;
 }
@@ -354,7 +362,12 @@ export interface DiscoveredModelInfo {
   label?: string;
   contextLength?: number;
   free?: boolean;
+  /** Images in the input. Kept for older saved lists. */
   vision?: boolean;
+  /** `/models` metadata said the model can reason. */
+  reasoning?: boolean;
+  /** `/models` metadata said the model can call tools. */
+  tools?: boolean;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -413,6 +426,13 @@ function isFreeModel(
   return undefined;
 }
 
+function supportedParameters(record: Record<string, unknown>): string[] {
+  const list = record.supported_parameters ?? record.supportedParameters;
+  return Array.isArray(list)
+    ? list.map(item => String(item).toLowerCase())
+    : [];
+}
+
 function hasVision(
   id: string,
   record: Record<string, unknown>,
@@ -432,11 +452,44 @@ function hasVision(
     return true;
   }
   const capabilities = asRecord(record.capabilities);
-  if (capabilities?.vision === true) {
+  if (capabilities?.vision === true || capabilities?.images === true) {
     return true;
   }
   if (/:free$/i.test(id)) {
     return undefined;
+  }
+  return undefined;
+}
+
+/** `supported_parameters` / `capabilities` say the model reasons. */
+function hasReasoning(record: Record<string, unknown>): boolean | undefined {
+  const capabilities = asRecord(record.capabilities);
+  if (record.reasoning === true || capabilities?.reasoning === true) {
+    return true;
+  }
+  const params = supportedParameters(record);
+  if (
+    params.some(
+      item =>
+        item === 'reasoning' ||
+        item === 'include_reasoning' ||
+        item === 'reasoning_effort',
+    )
+  ) {
+    return true;
+  }
+  return undefined;
+}
+
+/** `supported_parameters` / `capabilities` say the model can call tools. */
+function hasTools(record: Record<string, unknown>): boolean | undefined {
+  const capabilities = asRecord(record.capabilities);
+  if (record.tools === true || capabilities?.tools === true) {
+    return true;
+  }
+  const params = supportedParameters(record);
+  if (params.some(item => item === 'tools' || item === 'tool_choice')) {
+    return true;
   }
   return undefined;
 }
@@ -486,6 +539,14 @@ function modelFromEntry(
   const vision = hasVision(rawId, record);
   if (vision !== undefined) {
     info.vision = vision;
+  }
+  const reasoning = hasReasoning(record);
+  if (reasoning !== undefined) {
+    info.reasoning = reasoning;
+  }
+  const tools = hasTools(record);
+  if (tools !== undefined) {
+    info.tools = tools;
   }
   return info;
 }
@@ -570,6 +631,12 @@ export function normalizeDiscoveredModels(
     }
     if (typeof record?.vision === 'boolean') {
       info.vision = record.vision;
+    }
+    if (typeof record?.reasoning === 'boolean') {
+      info.reasoning = record.reasoning;
+    }
+    if (typeof record?.tools === 'boolean') {
+      info.tools = record.tools;
     }
     result.push(info);
   }

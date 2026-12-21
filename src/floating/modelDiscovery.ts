@@ -404,7 +404,12 @@ export interface ProviderConnectionTestInput {
   model: string;
   protocol?: FloatingProtocol;
   customHeaders?: Record<string, string>;
+  /** Budget for the models check and the chat ping. */
   timeoutMs?: number;
+  /** Override for the models check only. */
+  modelsTimeoutMs?: number;
+  /** Override for the small chat ping only. */
+  chatTimeoutMs?: number;
   fetchImpl?: typeof fetch;
 }
 
@@ -417,6 +422,8 @@ export interface ProviderConnectionTestResult {
   chatError?: string;
   chatStatus?: number;
   attemptedUrls: string[];
+  /** Wall time of the whole test, so the app can show it was quick. */
+  elapsedMs?: number;
 }
 
 async function chatPing(
@@ -446,19 +453,39 @@ export async function testProviderConnection(
   input: ProviderConnectionTestInput,
   fetchImpl: typeof fetch = fetch,
 ): Promise<ProviderConnectionTestResult> {
-  const timeoutMs = input.timeoutMs ?? 25000;
+  const startedAt = Date.now();
+  // Keep the test short: a valid provider answers in a second or two. The
+  // models check and the chat ping get their own budgets, so a slow chat
+  // endpoint never hides a good model list.
+  const budgetMs = input.timeoutMs ?? 12000;
+  const modelsTimeoutMs = input.modelsTimeoutMs ?? Math.min(budgetMs, 10000);
+  const chatTimeoutMs = input.chatTimeoutMs ?? Math.min(budgetMs, 8000);
+  const apiKey = (input.apiKey ?? '').trim();
   const modelsResult = await fetchAvailableModels({
     baseUrl: input.baseUrl,
-    apiKey: input.apiKey,
+    apiKey,
     protocol: input.protocol,
     customHeaders: input.customHeaders,
-    timeoutMs,
+    timeoutMs: modelsTimeoutMs,
     fetchImpl,
   });
+  if (!apiKey && input.protocol !== 'anthropic') {
+    // A keyless local profile cannot run a key check that means anything.
+    return {
+      models: modelsResult.models,
+      modelsEndpoint: modelsResult.endpoint,
+      modelsStatus: 'ok',
+      keyCheck: 'ok',
+      chatReply: 'Keyless profile',
+      chatStatus: 200,
+      attemptedUrls: modelsResult.attempts,
+      elapsedMs: Date.now() - startedAt,
+    };
+  }
   try {
     const reply = await chatPing(
       { ...input, protocol: input.protocol, fetchImpl },
-      timeoutMs,
+      chatTimeoutMs,
     );
     return {
       models: modelsResult.models,
@@ -468,6 +495,7 @@ export async function testProviderConnection(
       chatReply: reply,
       chatStatus: 200,
       attemptedUrls: modelsResult.attempts,
+      elapsedMs: Date.now() - startedAt,
     };
   } catch (error) {
     const apiError =
@@ -483,14 +511,19 @@ export async function testProviderConnection(
         attemptedUrls: modelsResult.attempts,
       });
     }
+    const suffix =
+      apiError.code === 'timeout'
+        ? ' The model list loaded, so the Base URL is right. Raise the timeout or try another model.'
+        : ' The model list loaded, so the Base URL is right.';
     return {
       models: modelsResult.models,
       modelsEndpoint: modelsResult.endpoint,
       modelsStatus: 'ok',
       keyCheck: 'failed',
-      chatError: redactSecrets(apiError.message, input.apiKey ?? ''),
+      chatError: `${redactSecrets(apiError.message, apiKey)}${suffix}`,
       chatStatus: apiError.status,
       attemptedUrls: modelsResult.attempts,
+      elapsedMs: Date.now() - startedAt,
     };
   }
 }

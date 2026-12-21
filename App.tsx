@@ -41,6 +41,19 @@ import {
   type ShareChip,
 } from './src/floating/shareText';
 import {
+  BUBBLE_OPACITY_OPTIONS,
+  BUBBLE_SIZE_OPTIONS,
+  BUBBLE_STORAGE_KEY,
+  DEFAULT_BUBBLE_SETTINGS,
+  formatBubbleOpacity,
+  formatBubbleSize,
+  normalizeBubbleSettings,
+  parseBubbleSettings,
+  serializeBubbleSettings,
+  type BubbleSettings,
+} from './src/floating/bubbleSettings';
+import { markdownToDisplayText } from './src/floating/replyFormat';
+import {
   DEFAULT_WEB_SEARCH_PREFS,
   WEB_SEARCH_MODES,
   loadWebSearchPrefs,
@@ -192,6 +205,7 @@ function ControlScreen(): React.JSX.Element {
   const [personaName, setPersonaName] = useState('');
   const [personaPrompt, setPersonaPrompt] = useState('');
   const [sharedText, setSharedText] = useState('');
+  const [bubble, setBubble] = useState<BubbleSettings>(DEFAULT_BUBBLE_SETTINGS);
   const [banner, setBanner] = useState<ConnectionBanner>({
     title: 'API key needed',
     body: 'Pick a provider profile, paste your API key, and save. Models load automatically.',
@@ -227,6 +241,15 @@ function ControlScreen(): React.JSX.Element {
     takeSharedText();
     loadWebSearchPrefs()
       .then(prefs => setWebSearch(prefs))
+      .catch(() => undefined);
+    readStorageValue(BUBBLE_STORAGE_KEY)
+      .then(raw => {
+        const saved = parseBubbleSettings(raw);
+        setBubble(saved);
+        if (isFloatingNativeAvailable()) {
+          floatingBridge.setBubbleAppearance(saved.sizeDp, saved.opacity);
+        }
+      })
       .catch(() => undefined);
     loadPersonaState(personaStorage)
       .then(state => setPersonaState(state))
@@ -455,6 +478,23 @@ function ControlScreen(): React.JSX.Element {
       }
     },
     [setStatusMessage, sharedText],
+  );
+
+  const applyBubbleSettings = useCallback(
+    async (next: BubbleSettings) => {
+      const clean = normalizeBubbleSettings(next);
+      setBubble(clean);
+      await writeStorageValue(BUBBLE_STORAGE_KEY, serializeBubbleSettings(clean));
+      if (isFloatingNativeAvailable()) {
+        floatingBridge.setBubbleAppearance(clean.sizeDp, clean.opacity);
+      }
+      setStatusMessage(
+        `Bubble size ${formatBubbleSize(clean.sizeDp)} · opacity ${formatBubbleOpacity(
+          clean.opacity,
+        )}.`,
+      );
+    },
+    [setStatusMessage],
   );
 
   const handleNewChat = useCallback(async () => {
@@ -1038,6 +1078,102 @@ function ControlScreen(): React.JSX.Element {
             Live status: {statusMessage}
             {hydrated ? '' : ' · Loading saved settings…'}
           </Text>
+          <Text style={[styles.caption, { color: colors.textMuted }]}>
+            Tap the bubble to chat. Double tap for quick actions. Hold to talk.
+            Drag it to either edge to snap it.
+          </Text>
+          <View style={styles.buttonGap} />
+          <Text style={[styles.rowTitle, { color: colors.text }]}>
+            Bubble size
+          </Text>
+          <Text style={[styles.caption, { color: colors.textMuted }]}>{
+            formatBubbleSize(bubble.sizeDp)
+          }</Text>
+          <View style={styles.themeRow}>
+            {BUBBLE_SIZE_OPTIONS.map(sizeDp => (
+              <Pressable
+                key={sizeDp}
+                testID={`bubble-size-${sizeDp}`}
+                accessibilityRole="button"
+                accessibilityState={{ selected: bubble.sizeDp === sizeDp }}
+                accessibilityLabel={`Bubble size ${sizeDp} dp`}
+                onPress={() => {
+                  applyBubbleSettings({ ...bubble, sizeDp }).catch(
+                    () => undefined,
+                  );
+                }}
+                style={[
+                  styles.themeOption,
+                  {
+                    backgroundColor:
+                      bubble.sizeDp === sizeDp
+                        ? colors.primary
+                        : colors.surfaceLight,
+                    borderColor: colors.border,
+                  },
+                ]}>
+                <Text
+                  style={[
+                    styles.themeOptionText,
+                    {
+                      color:
+                        bubble.sizeDp === sizeDp
+                          ? colors.onPrimary
+                          : colors.text,
+                    },
+                  ]}>
+                  {sizeDp}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          <View style={styles.buttonGap} />
+          <Text style={[styles.rowTitle, { color: colors.text }]}>
+            Bubble opacity
+          </Text>
+          <Text style={[styles.caption, { color: colors.textMuted }]}>{
+            formatBubbleOpacity(bubble.opacity)
+          }</Text>
+          <View style={styles.themeRow}>
+            {BUBBLE_OPACITY_OPTIONS.map(opacity => (
+              <Pressable
+                key={opacity}
+                testID={`bubble-opacity-${Math.round(opacity * 100)}`}
+                accessibilityRole="button"
+                accessibilityState={{ selected: bubble.opacity === opacity }}
+                accessibilityLabel={`Bubble opacity ${Math.round(
+                  opacity * 100,
+                )} percent`}
+                onPress={() => {
+                  applyBubbleSettings({ ...bubble, opacity }).catch(
+                    () => undefined,
+                  );
+                }}
+                style={[
+                  styles.themeOption,
+                  {
+                    backgroundColor:
+                      bubble.opacity === opacity
+                        ? colors.primary
+                        : colors.surfaceLight,
+                    borderColor: colors.border,
+                  },
+                ]}>
+                <Text
+                  style={[
+                    styles.themeOptionText,
+                    {
+                      color:
+                        bubble.opacity === opacity
+                          ? colors.onPrimary
+                          : colors.text,
+                    },
+                  ]}>
+                  {Math.round(opacity * 100)}%
+                </Text>
+              </Pressable>
+            ))}
+          </View>
           <View style={styles.buttonGap} />
           <ActionButton
             testID="start-bubble-button"
@@ -1075,7 +1211,9 @@ function ControlScreen(): React.JSX.Element {
                 : 'The floating card holds the full conversation.'}
           </Text>
           <Text style={[styles.replyPreview, { color: colors.text }]}>
-            {replyText || 'No reply yet. Tap the bubble and ask a question.'}
+            {replyText
+              ? markdownToDisplayText(replyText)
+              : 'No reply yet. Tap the bubble and ask a question.'}
           </Text>
         </View>
       </ScrollView>

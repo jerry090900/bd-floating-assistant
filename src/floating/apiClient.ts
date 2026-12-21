@@ -10,6 +10,7 @@ import {
   normalizeBaseUrl,
   normalizeModelId,
   sanitizeToken,
+  type FloatingProtocol,
 } from './providerEndpoint';
 import {
   MAX_HISTORY_MESSAGES,
@@ -398,6 +399,40 @@ export function extractAnthropicText(payload: unknown): string {
   return parts.join('');
 }
 
+/** The key/chat probe must answer quickly or report a clear timeout. */
+const PROBE_TIMEOUT_MS = 8000;
+
+/** Statuses worth a second, minimal probe attempt (bad optional fields). */
+export function shouldRetryMinimalProbe(
+  status: number,
+  protocol: FloatingProtocol,
+): boolean {
+  if (protocol === 'anthropic') {
+    return false;
+  }
+  return status === 400 || status === 415 || status === 422 || status === 500;
+}
+
+/** Smallest possible chat body: model, one message, no optional fields. */
+export function buildMinimalProbeBody(
+  model: string,
+  anthropic = false,
+): Record<string, unknown> {
+  if (anthropic) {
+    return {
+      model,
+      max_tokens: 16,
+      messages: [{ role: 'user', content: 'Reply with OK.' }],
+    };
+  }
+  return {
+    model,
+    max_tokens: 16,
+    stream: false,
+    messages: [{ role: 'user', content: 'Reply with the single word OK.' }],
+  };
+}
+
 /** Small non-streaming request used by the "Test connection" button. */
 export async function testConnection(
   settingsInput: Partial<FloatingSettings>,
@@ -433,7 +468,7 @@ export async function testConnection(
   let response: Response;
   const controller =
     typeof AbortController === 'undefined' ? null : new AbortController();
-  const timeoutMs = settings.timeoutMs;
+  const timeoutMs = Math.min(settings.timeoutMs, PROBE_TIMEOUT_MS);
   let timedOut = false;
   const timeoutId = setTimeout(() => {
     timedOut = true;
@@ -471,6 +506,41 @@ export async function testConnection(
     });
   } finally {
     clearTimeout(timeoutId);
+  }
+  // Some OpenAI-compatible gateways reject optional fields with HTTP 400.
+  // Retry once with a tiny body so a valid provider is never called broken.
+  if (shouldRetryMinimalProbe(response.status, settings.protocol)) {
+    try {
+      const retryController =
+        typeof AbortController === 'undefined' ? null : new AbortController();
+      const retryTimeout = setTimeout(() => {
+        try {
+          retryController?.abort();
+        } catch {
+          // Ignore abort failures.
+        }
+      }, timeoutMs);
+      try {
+        const retry = await fetchImpl(url, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(
+            buildMinimalProbeBody(
+              settings.model,
+              settings.protocol === 'anthropic',
+            ),
+          ),
+          signal: retryController?.signal,
+        });
+        if (retry.ok) {
+          response = retry;
+        }
+      } finally {
+        clearTimeout(retryTimeout);
+      }
+    } catch {
+      // Keep the first response and its clear error message.
+    }
   }
   let text = '';
   try {

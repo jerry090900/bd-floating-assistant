@@ -173,7 +173,8 @@ API keys over plain HTTP to a public server.
 
 ### Bubble and status
 - The floating bubble shows a circular `BD` badge drawn in code. It is still
-  draggable, snaps to edges and can be dropped on the dismiss target.
+  draggable and snaps to the left or right edge (no drag-to-close target;
+  use double tap → Hide bubble or the notification).
 - **Choose custom bubble image** keeps the picked photo local: it is cut to a
   square, downsampled to about 128×128 px and saved in private app storage.
   **Reset to "BD" icon** deletes it.
@@ -237,7 +238,7 @@ is included.
 - `android/app/src/main/java/com/bdfloating/floating/`
   - `FloatingAssistantService.kt`, `OverlayAssistantCardView.kt`,
     `OverlayBubbleView.kt`, `OverlayQuickMenuView.kt` (has **Switch
-    provider**), `OverlayDismissTargetView.kt`
+    provider**), `OverlayPetPillView.kt`
   - `FloatingAssistantModule.kt` — bridge (overlay, TTS, STT, streaming with
     headers, secure storage, clipboard read/write, permissions).
   - `FloatingAssistantNetworkClient.kt` — HttpURLConnection streaming client

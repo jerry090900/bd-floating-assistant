@@ -5,6 +5,11 @@ import {
   type DiscoveredModelInfo,
 } from './providerEndpoint';
 import { filterModels, isFreeModel, type ModelFilter } from './modelFilter';
+import {
+  capabilityChips,
+  type CapabilityOverrides,
+  type ModelCapabilityId,
+} from './modelCapabilities';
 import { Chip } from './ProviderUi';
 import { panelStyles as styles } from './ProviderPanelStyles';
 import type { FloatingThemeColors } from './tokens';
@@ -21,6 +26,10 @@ export interface ModelPickerModalProps {
   onToggleFavorite?: (modelId: string) => void;
   onClose: () => void;
   colors: FloatingThemeColors;
+  /** Saved manual capability overrides, per model id. */
+  capabilities?: CapabilityOverrides;
+  /** Tap a capability badge to flip and save it for this model. */
+  onToggleCapability?: (modelId: string, capability: ModelCapabilityId) => void;
 }
 
 const FILTERS: Array<[ModelFilter, string]> = [
@@ -41,6 +50,8 @@ export function ModelPickerModal({
   onToggleFavorite,
   onClose,
   colors,
+  capabilities,
+  onToggleCapability,
 }: ModelPickerModalProps): React.JSX.Element {
   const [search, setSearch] = useState('');
   const [modelFilter, setModelFilter] = useState<ModelFilter>('all');
@@ -115,6 +126,10 @@ export function ModelPickerModal({
             ))}
           </View>
           <Text style={[styles.caption, { color: colors.textMuted }]}>
+            Tap Images, Reasoning or Tools to set a capability by hand. The
+            choice is saved on this phone.
+          </Text>
+          <Text style={[styles.caption, { color: colors.textMuted }]}>
             Showing {Math.min(filteredModels.length, 400)} of{' '}
             {filteredModels.length} models
             {models.length > 0 && usingFallbackHints
@@ -168,9 +183,45 @@ export function ModelPickerModal({
                       {isFreeModel(model) ? (
                         <BadgeInline label="FREE" colors={colors} />
                       ) : null}
-                      {model.vision === true ? (
-                        <BadgeInline label="VISION" colors={colors} />
-                      ) : null}
+                      {capabilityChips(model, capabilities).map(chip => (
+                        <Pressable
+                          key={chip.id}
+                          testID={`capability-${chip.id}-${model.id}`}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: chip.active }}
+                          accessibilityLabel={
+                            chip.active
+                              ? `${chip.label} is on for ${model.id}. Tap to turn it off.`
+                              : `${chip.label} is off for ${model.id}. Tap to turn it on.`
+                          }
+                          hitSlop={6}
+                          onPress={() =>
+                            onToggleCapability?.(model.id, chip.id)
+                          }
+                          style={[
+                            styles.badge,
+                            {
+                              backgroundColor: chip.active
+                                ? colors.primary
+                                : colors.surfaceLight,
+                              borderColor: chip.active
+                                ? colors.primary
+                                : colors.border,
+                            },
+                          ]}>
+                          <Text
+                            style={[
+                              styles.badgeText,
+                              {
+                                color: chip.active
+                                  ? colors.onPrimary
+                                  : colors.textMuted,
+                              },
+                            ]}>
+                            {chip.label}
+                          </Text>
+                        </Pressable>
+                      ))}
                       {typeof model.contextLength === 'number' ? (
                         <BadgeInline
                           label={`${formatContextLength(model.contextLength)} ctx`}
