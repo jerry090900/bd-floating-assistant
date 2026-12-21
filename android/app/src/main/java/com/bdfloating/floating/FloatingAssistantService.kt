@@ -75,6 +75,10 @@ class FloatingAssistantService :
 
     /** The Pet pill hides this long after the answer or speech ends. */
     private const val PET_PILL_HIDE_MS = 5000L
+    /** A one-tap stop clears the speech pill for this long. */
+    private const val PILL_SUPPRESS_MS = 3000L
+    /** Action step text ("Opening Chrome…") stays visible this long. */
+    private const val STEP_PILL_MS = 2500L
 
     const val PREFS_NAME = "bd_floating_assistant_prefs"
     const val KEY_SCREEN_ACTIONS = "screen_actions_enabled"
@@ -156,6 +160,19 @@ class FloatingAssistantService :
 
   /** Pet pill auto-hides a few seconds after the answer or speech ends. */
   private val petPillHideRunnable = Runnable { hidePetPill(fade = true) }
+
+  /** One tap on the bubble stops speech and clears the pill at once. */
+  private var pillSuppressedUntil = 0L
+
+  /** Compact step text while Rem acts on another app. */
+  private var stepPillText = ""
+  private var stepPillUntil = 0L
+  private val stepPillClearRunnable = Runnable {
+    if (SystemClock.elapsedRealtime() >= stepPillUntil) {
+      stepPillText = ""
+      refreshPetPill()
+    }
+  }
 
   /** Re-run the keyboard shift after a layout pass, so heights are real. */
   private val imeRunnable = Runnable { applyImeShift() }
@@ -254,7 +271,6 @@ class FloatingAssistantService :
     tts?.shutdown()
     tts = null
     removeAllOverlayViews()
-    bubbleView?.releaseAvatar()
     mainHandler.removeCallbacksAndMessages(null)
     super.onDestroy()
   }
@@ -619,9 +635,19 @@ class FloatingAssistantService :
   // Bubble gestures (OverlayBubbleView.Listener)
   // ---------------------------------------------------------------------------
 
+  /**
+   * One tap stops speech when Rem is talking. The card stays closed. A tap
+   * while she is quiet toggles the card, as before.
+   *
+   * Rule mirrored in `src/floating/bubbleTap.ts`.
+   */
   override fun onBubbleTap() {
     if (quickMenuShown) {
       hideQuickMenu()
+      return
+    }
+    if (bubbleView?.statusState == "speaking" || tts?.isSpeaking() == true) {
+      stopSpeechFromTap()
       return
     }
     toggleCard()
@@ -740,7 +766,21 @@ class FloatingAssistantService :
 
   /** Pill text: busy states, else a short preview of the newest reply. */
   private fun petPillText(): String {
-    if (shuttingDown || cardShown || bubbleHidden || bubbleView == null) {
+    if (shuttingDown || bubbleHidden || bubbleView == null) {
+      return ""
+    }
+    // Action step text shows beside Rem even with the card open.
+    if (
+      stepPillText.isNotEmpty() &&
+      SystemClock.elapsedRealtime() < stepPillUntil
+    ) {
+      return stepPillText
+    }
+    if (cardShown) {
+      return ""
+    }
+    // A one-tap stop clears the speech pill for a moment.
+    if (SystemClock.elapsedRealtime() < pillSuppressedUntil) {
       return ""
     }
     return when {
@@ -762,10 +802,32 @@ class FloatingAssistantService :
     if (!showPetPill(text)) {
       return
     }
-    val busy = isGenerating || bubbleView?.statusState == "speaking"
+    val busy = isGenerating ||
+      bubbleView?.statusState == "speaking" ||
+      SystemClock.elapsedRealtime() < stepPillUntil
     if (!busy) {
       mainHandler.postDelayed(petPillHideRunnable, PET_PILL_HIDE_MS)
     }
+  }
+
+  /** Show one short action step, for example "Opening Chrome…". */
+  private fun showStepPill(text: String) {
+    val clean = text.trim()
+    if (clean.isEmpty()) {
+      return
+    }
+    stepPillText = clean
+    stepPillUntil = SystemClock.elapsedRealtime() + STEP_PILL_MS
+    mainHandler.removeCallbacks(stepPillClearRunnable)
+    mainHandler.postDelayed(stepPillClearRunnable, STEP_PILL_MS)
+    refreshPetPill()
+  }
+
+  private fun clearStepPill() {
+    stepPillText = ""
+    stepPillUntil = 0L
+    mainHandler.removeCallbacks(stepPillClearRunnable)
+    refreshPetPill()
   }
 
   private fun showPetPill(text: String): Boolean {
@@ -942,6 +1004,8 @@ class FloatingAssistantService :
     if (bubble != null) {
       bubble.animate().cancel()
       bubble.listener = null
+      // Stop the GIF before the window goes away, to save RAM.
+      bubble.stopAvatarAnimation()
       runCatching { windowManager.removeView(bubble) }
     }
     bubbleView = null
@@ -1203,6 +1267,9 @@ class FloatingAssistantService :
       return
     }
     speakReplyWhenDone = speakWhenDone
+    // A new ask clears the one-tap stop silence.
+    pillSuppressedUntil = 0L
+    clearStepPill()
     mainHandler.removeCallbacks(stopSafetyRunnable)
     if (isGenerating) {
       emitEvent(FloatingAssistantEvents.STOP, Arguments.createMap())
@@ -1443,6 +1510,7 @@ class FloatingAssistantService :
 
   fun speakText(requestId: String, text: String) {
     val clean = text.trim()
+    pillSuppressedUntil = 0L
     if (clean.isEmpty()) {
       emitEvent(
         FloatingAssistantEvents.SPEECH_ERROR,
@@ -1463,6 +1531,18 @@ class FloatingAssistantService :
   fun stopSpeaking() {
     tts?.stop()
     setBubbleStateInternal("idle")
+  }
+
+  /**
+   * One tap while Rem speaks: stop the voice, clear the speech pill and
+   * return to Idle. The card does not open. The short silence window keeps
+   * `markPlaybackStopped` from showing a new preview right away.
+   */
+  private fun stopSpeechFromTap() {
+    pillSuppressedUntil = SystemClock.elapsedRealtime() + PILL_SUPPRESS_MS
+    stopSpeaking()
+    mainHandler.removeCallbacks(petPillHideRunnable)
+    refreshPetPill()
   }
 
   private fun stopTtsQuietly() {
@@ -2023,6 +2103,12 @@ class FloatingAssistantService :
     kind: String,
     args: JSONObject,
   ): String? {
+    if (kind == FloatingActionExecutor.KIND_TAP_TEXT) {
+      return args.optString("text", "").trim().ifEmpty { null }
+    }
+    if (kind == FloatingActionExecutor.KIND_OPEN_APP_NAME) {
+      return args.optString("name", "").trim().ifEmpty { null }
+    }
     if (kind != FloatingActionExecutor.KIND_TAP) {
       return null
     }
@@ -2038,6 +2124,8 @@ class FloatingAssistantService :
     kind: String,
     args: JSONObject,
   ) {
+    // A compact step pill shows beside Rem while she acts on another app.
+    showStepPill(FloatingActionExecutor.stepLabel(service, kind, args))
     val result = runCatching {
       FloatingActionExecutor.execute(service, kind, args)
     }.getOrElse { "Could not run the action." }
@@ -2046,8 +2134,13 @@ class FloatingAssistantService :
       result.startsWith("Unsupported") ||
       result.startsWith("Element") ||
       result.startsWith("Tap needs") ||
-      result.startsWith("Type text needs")
+      result.startsWith("Type text needs") ||
+      result.startsWith("No app")
     cardView?.setStatus(result, failed)
+    if (failed) {
+      // No card open? The pill says what went wrong, then fades.
+      showStepPill(result)
+    }
   }
 
   fun submitExternalPrompt(prompt: String) {
@@ -2109,6 +2202,8 @@ class FloatingAssistantService :
     if (bubble != null) {
       bubble.animate().cancel()
       bubble.listener = null
+      bubble.stopAvatarAnimation()
+      bubble.releaseAvatar()
       runCatching { windowManager.removeView(bubble) }
     }
     bubbleView = null

@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -28,6 +29,7 @@ import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.facebook.react.modules.core.PermissionAwareActivity
 import com.facebook.react.modules.core.PermissionListener
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 
 /**
@@ -548,8 +550,9 @@ class FloatingAssistantModule(
   @ReactMethod
   fun resetBubbleImage(promise: Promise) {
     val removed = runCatching {
-      val file = FloatingAssistantAvatar.customBubbleFile(reactContext)
-      !file.exists() || file.delete()
+      val still = FloatingAssistantAvatar.customBubbleFile(reactContext)
+      val gif = FloatingAssistantAvatar.customBubbleGifFile(reactContext)
+      (!still.exists() || still.delete()) && (!gif.exists() || gif.delete())
     }.getOrDefault(false)
     mainHandler.post { FloatingAssistantService.instance?.refreshBubbleAvatar() }
     promise.resolve(removed)
@@ -730,9 +733,19 @@ class FloatingAssistantModule(
     mainHandler.post { FloatingAssistantService.instance?.refreshBubbleAvatar() }
   }
 
-  /** Downsample the picked image to a private 128x128 PNG. */
+  /** Save a picked `.gif` as-is (max 8 MB) or a still image as 128x128 PNG. */
   private fun saveBubbleImage(uri: Uri): Boolean {
     return try {
+      val header = reactContext.contentResolver.openInputStream(uri)?.use { input ->
+        val buffer = ByteArray(6)
+        val read = input.read(buffer)
+        if (read >= 6) String(buffer, 0, 6, Charsets.US_ASCII) else ""
+      }.orEmpty()
+      val isGif = header.startsWith("GIF8") ||
+        reactContext.contentResolver.getType(uri)?.contains("gif", ignoreCase = true) == true
+      if (isGif) {
+        return saveAnimatedBubbleImage(uri)
+      }
       val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
       reactContext.contentResolver.openInputStream(uri)?.use {
         BitmapFactory.decodeStream(it, null, bounds)
@@ -772,7 +785,62 @@ class FloatingAssistantModule(
         scaled.recycle()
       }
       decoded.recycle()
+      if (saved) {
+        // A new still image replaces any older GIF avatar.
+        runCatching { FloatingAssistantAvatar.customBubbleGifFile(reactContext).delete() }
+      }
       saved
+    } catch (_: Throwable) {
+      false
+    }
+  }
+
+  /**
+   * Keep a private animated GIF for the bubble. Android 9+ plays it with
+   * `AnimatedImageDrawable` (see `FloatingAssistantAvatar`).
+   */
+  private fun saveAnimatedBubbleImage(uri: Uri): Boolean {
+    return try {
+      val bytes = reactContext.contentResolver.openInputStream(uri)?.use { input ->
+        val max = FloatingAssistantAvatar.MAX_GIF_BYTES
+        val buffer = java.io.ByteArrayOutputStream()
+        val chunk = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+          val read = input.read(chunk)
+          if (read <= 0) {
+            break
+          }
+          total += read
+          if (total > max) {
+            return false
+          }
+          buffer.write(chunk, 0, read)
+        }
+        buffer.toByteArray()
+      } ?: return false
+      if (bytes.isEmpty()) {
+        return false
+      }
+      // Check that this phone can decode the GIF before keeping it.
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val decodable = runCatching {
+          ImageDecoder.decodeDrawable(
+            ImageDecoder.createSource(ByteBuffer.wrap(bytes)),
+          )
+        }.isSuccess
+        if (!decodable) {
+          return false
+        }
+      }
+      val target = FloatingAssistantAvatar.customBubbleGifFile(reactContext)
+      target.outputStream().use { out ->
+        out.write(bytes)
+        out.flush()
+      }
+      // A new GIF replaces any older still image.
+      runCatching { FloatingAssistantAvatar.customBubbleFile(reactContext).delete() }
+      true
     } catch (_: Throwable) {
       false
     }

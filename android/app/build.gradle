@@ -98,6 +98,10 @@ dependencies {
     implementation("com.facebook.react:react-android")
     // ServiceCompat / NotificationCompat / ContextCompat for the overlay service.
     implementation("androidx.core:core-ktx:1.13.1")
+    // Animated GIF previews in React Native. Keep this version equal to
+    // `fresco` in node_modules/react-native/gradle/libs.versions.toml (3.6.0),
+    // so only one Fresco version is on the class path.
+    implementation("com.facebook.fresco:animated-gif:3.6.0")
 
     if (hermesEnabled.toBoolean()) {
         implementation("com.facebook.react:hermes-android")

@@ -29,6 +29,13 @@ Copy these folders from this repo into `jerry090900/BD-ai`:
    keep using its own provider UI and ignore these files). These are pure
    TypeScript except the ProviderPanel UI files.
 
+   New in this pass: `bubbleTap.ts` (one-tap rule: stop speech vs toggle
+   card), `phoneActions.ts` (open-app / tap-text commands, step labels and
+   the safe-action confirmation rule), `characterRuntime.ts` (assistant
+   activity -> Rem events, local name memory) and `RemStatus.tsx` (small Rem
+   status card with the local name field). `RemStatus.tsx` imports from
+   `../characters/`, so copy `src/characters/` too (section 4c).
+
 2. `android/app/src/main/java/com/bdfloating/floating/` →
    `android/app/src/main/java/com/jerry090900/bd/floating/`
 
@@ -73,7 +80,17 @@ Copy these folders from this repo into `jerry090900/BD-ai`:
 
 4. No artwork to copy. The old character PNG files and the character helper
    were removed; the bubble draws a `BD` badge and a user can pick a private
-   custom image at runtime.
+   custom image at runtime: a still `.png` (`filesDir/bubble_avatar.png`) or
+   an animated `.gif` (`filesDir/bubble_avatar.gif`, max 8 MB).
+   `FloatingAssistantAvatar` decodes the GIF with `ImageDecoder` +
+   `AnimatedImageDrawable` on Android 9+ (API 28); `OverlayBubbleView` calls
+   `.start()` only while the bubble is visible and `.stop()` when it is hidden
+   and in `releaseAvatar()` / `onDestroy()`, so the animation never runs in
+   the background on an 8 GB phone. React Native previews need Fresco GIF
+   support: this app adds `implementation("com.facebook.fresco:animated-gif:3.6.0")`
+   to `android/app/build.gradle`, the exact version of `fresco` in
+   `node_modules/react-native/gradle/libs.versions.toml`. BD-ai needs that
+   same line only if it shows `.gif` files in a React Native `Image`.
 
 Also copy `android/app/src/main/res/xml/network_security_config.xml` →
 `android/app/src/main/res/xml/network_security_config.xml` in BD-ai. It keeps
@@ -82,9 +99,13 @@ HTTPS enforced and allows cleartext HTTP only for `localhost`, `127.0.0.1` and
 `<domain-config cleartextTrafficPermitted="true">` block into it instead of
 overwriting.
 
-No new npm or Gradle dependencies are needed: networking uses
-`HttpURLConnection`, storage uses the Android Keystore, and TTS/STT use Android
-system APIs. Keep `androidx.core:core-ktx` in BD-ai (it already has it).
+No new npm dependencies are needed: networking uses `HttpURLConnection`,
+storage uses the Android Keystore, and TTS/STT use Android system APIs. Keep
+`androidx.core:core-ktx` in BD-ai (it already has it). The only added Gradle
+line is `com.facebook.fresco:animated-gif:3.6.0` (same version as
+`node_modules/react-native/gradle/libs.versions.toml`), for animated GIF
+support in React Native `Image` previews; the Kotlin bubble uses the Android
+framework directly and needs no library.
 
 Do not copy `MainActivity.kt`, `MainApplication.kt`, `App.tsx`, or Gradle files
 from this standalone app. BD-ai already has its own.
@@ -396,9 +417,18 @@ setting with `src/floating/webSearchPrefs.ts`.
 - Optional `AccessibilityService`: `FloatingAssistantAccessibilityService`
   reads the active window only when the user taps **Read screen**, compresses
   it with `FloatingScreenCompressor`, and skips password fields. Safe actions
-  (`tap`, `type_text`, `scroll`, `back`, `home`, `open_app`) run only when
-  `setScreenActionsEnabled(true)` was set, and sensitive targets ask for
-  confirmation in the card first. Add the service block from
+  (`tap`, `tap_text`, `type_text`, `scroll`, `back`, `home`, `open_app`,
+  `open_app_name`) run only when `setScreenActionsEnabled(true)` was set, and
+  sensitive targets ask for confirmation in the card first. `open_app_name`
+  launches an installed app by its visible name (exact label, then prefix,
+  then substring via `PackageManager.queryIntentActivities`), `tap_text` taps
+  a button by its label, and `type_text` falls back to the first editable,
+  non-password field in the active window when nothing has focus. While an
+  action runs, the Pet pill shows one short step (`Opening Chrome…`,
+  `Tapping…`, `Typing…`) for about 2.5 s. Sending, deleting, paying, logging
+  out, opening Security Settings or acting inside a money / message app
+  always pauses for one confirmation tap (`needsConfirmation` in
+  `src/floating/phoneActions.ts` mirrors the Kotlin rule). Add the service block from
   `AndroidManifest.xml`, `res/xml/accessibility_service_config.xml` and the two
   `accessibility_service_*` strings when merging. If BD-ai skips it, the
   overlay still works and `getStatus().accessibilityEnabled` stays false.
@@ -483,6 +513,76 @@ const systemPrompt = activeSystemPrompt(state);
 Applying a preset only changes `settings.systemPrompt`; API keys and provider
 profiles are untouched. The standalone app wires this in `App.tsx`.
 
+## 4c. Copy `src/characters/` (Rem and custom character packs)
+
+`src/characters/` is standalone: pure TypeScript, no npm packages, and zero
+imports from `src/floating/`. Copy the whole folder:
+
+```
+src/characters/types.ts             states, manifest and pack types
+src/characters/stateMachine.ts      8-state machine: Idle, Thinking, Speaking,
+                                    Happy, Playful, Bored, Sleeping, Error
+src/characters/rem.ts               built-in Rem manifest, lines and prompt
+src/characters/animator.ts          ICharacterAnimator + procedural breathing
+src/characters/behaviorHooks.ts     ICharacterBehaviorHook + hook registry
+src/characters/userMemoryStore.ts   local name + preferences (on-device only)
+src/characters/packImporter.ts      manifest check, .zip / .gif / .png import
+src/characters/aiCharacterCreator.ts AI Character Creator manifest builder
+src/characters/index.ts             public exports
+```
+
+Rem is a wholesome, polite English-speaking assistant in a classic
+black-and-white maid outfit with sky-blue hair. `REM_PACK` already has all 8
+states, expressions, two outfits and animation clips; the pack references
+image paths only, so no artwork is committed. A user adds their own private
+`.gif` / `.png` in the app.
+
+```ts
+import {
+  CharacterStateMachine,
+  AnimatorRegistry,
+  createHookRegistry,
+  buildCharacterManifestJson,
+  importCharacterPack,
+} from './characters';
+
+const machine = new CharacterStateMachine('idle'); // now() is injectable
+machine.dispatch('think');     // -> thinking
+machine.dispatch('speak-start'); // -> speaking
+machine.dispatch('speak-done');  // -> happy
+machine.idleTick(Date.now() + 50_000); // -> bored (45 s), asleep at 2 min
+```
+
+Extension paths (no core edits needed):
+
+- **Outfits, expressions, animations:** add files to a pack folder
+  (`manifest.json`, `expressions/`, `outfits/`, `animations/`) or use
+  `buildCharacterManifest()` / `buildCharacterManifestJson()` from the AI
+  Character Creator, then `importCharacterPack(bytes, fileName)` for a
+  `.zip`, `.gif` or `.png`. A zip with no `manifest.json` is accepted when it
+  holds exactly one image; unsafe paths (`..`, absolute) are refused; the
+  limit is 8 MB and 512 files. Deflated zip entries use the platform
+  `DecompressionStream` or an injected `inflateRaw`.
+- **Other renderers (Rive, Live2D, GIF):** implement `ICharacterAnimator`
+  (`frame(context): CharacterFrame`) and call
+  `animators.register(myAnimator)` then `animators.select(id)`.
+- **Experimental behaviour:** implement `ICharacterBehaviorHook`
+  (`onEvent(event)` -> `{ line?, expressionId?, outfitId? }`) and register it
+  with `hooks.register(myHook)`. A broken hook never stops the others.
+- **Local memory:** `loadUserMemory` / `saveUserMemory` use injected storage
+  under `bd.characters.userMemory.v1`. The name and preferences stay on the
+  phone; `sanitizeProviderExport()` strips `userMemory`, `characterMemory`
+  and `memory` from anything exported, and `userMemoryPromptLine()` is only
+  added to the local prompt.
+
+In the standalone app, `src/floating/characterRuntime.ts` maps real assistant
+activity (`ask`, `speechProgress`, `speechDone`, `streamError`, ...) to Rem
+events and owns the 15 s idle tick; `RemStatus.tsx` shows `Rem · <state>` and
+the name field in the app screen. In BD-ai, call
+`runtime.setActivity('thinking' | 'speaking' | 'reply' | 'error' | 'stopped')`
+from your adapter and add `userMemoryPromptLine(memory)` to the system
+prompt.
+
 ## 6. Theme
 
 `src/floating/tokens.ts` already uses BD-ai's exact token names and values
@@ -558,9 +658,23 @@ Gradle, and deletes the temp file in an `if: always()` step.
   default 100 %). Both are saved under `bd.floating.bubble.v1` and pushed
   immediately with `setBubbleAppearance(sizeDp, opacity)`; the service
   re-snaps the bubble to its edge with the new size.
-- **Single tap** opens or closes the card. **Double tap** opens
+- **One tap stops speech:** while Rem is speaking (`Speaking…` in the pill
+  or TTS active), one tap on the bubble calls `FloatingAssistantTts.stop()`,
+  clears the speech pill, sets the bubble state back to `idle` and returns
+  Rem to Idle. The expanded card does not open. While TTS is silent, one tap
+  still opens or closes the card. The rule lives in
+  `src/floating/bubbleTap.ts` (`bubbleTapAction`) and is mirrored in
+  `FloatingAssistantService.onBubbleTap()`. **Double tap** opens
   `OverlayQuickMenuView` (with **Hide bubble**). **Press and hold** reads the
   screen with the accessibility service and starts live speech recognition.
+- **Animated `.gif` avatar:** **Choose bubble image (.gif / .png)** accepts
+  both. A GIF is kept as `filesDir/bubble_avatar.gif` (8 MB max) and played
+  by `AnimatedImageDrawable` on Android 9+ only while the bubble is visible;
+  a still image stays a 128×128 private PNG. The two files replace each
+  other, and **Reset to "BD" icon** deletes both. React Native previews can
+  show `.gif` because `android/app/build.gradle` adds
+  `com.facebook.fresco:animated-gif:3.6.0`, matching the Fresco version of
+  `react-native` 0.83.1.
 - While holding, `OverlayCaptionView` shows a `#CC111318` pill under the status
   bar with white `#FFFFFF` live words (`Listening… <words>`).
 - **Windowless voice (hold to talk):** on release the pill disappears, the card

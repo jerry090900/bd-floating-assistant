@@ -10,6 +10,7 @@ import {
 import { floatingBridge, isFloatingNativeAvailable } from './bridge';
 import { FloatingApiError, friendlyErrorMessage } from './errors';
 import { ModelPickerModal } from './ModelPickerModal';
+import { RemStatusCard } from './RemStatus';
 import { mergePickerModels } from './modelFilter';
 import {
   loadCapabilityOverrides,
@@ -1953,15 +1954,15 @@ export function ProviderPanel({
           </Text>
           <Text style={[styles.caption, { color: colors.textMuted }]}>
             {nativeStatus.customBubbleImage
-              ? 'Custom image on this phone'
-              : 'Default "BD" badge'}
+              ? 'Custom image on this phone. GIF avatars play in the bubble.'
+              : 'Default "BD" badge. Pick a .gif or .png to change it.'}
           </Text>
         </View>
       </View>
       <View style={styles.modelActionRow}>
         <SmallButton
           testID="choose-bubble-image-button"
-          label="Choose custom bubble image"
+          label="Choose bubble image (.gif / .png)"
           onPress={() => {
             handlePickAvatar().catch(() => undefined);
           }}
@@ -1978,6 +1979,7 @@ export function ProviderPanel({
           disabled={avatarBusy || !nativeStatus.customBubbleImage}
         />
       </View>
+      <RemStatusCard colors={colors} />
 
       <View style={styles.inlineRow}>
         <View style={styles.permissionText}>

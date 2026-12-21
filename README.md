@@ -175,9 +175,17 @@ API keys over plain HTTP to a public server.
 - The floating bubble shows a circular `BD` badge drawn in code. It is still
   draggable and snaps to the left or right edge (no drag-to-close target;
   use double tap → Hide bubble or the notification).
-- **Choose custom bubble image** keeps the picked photo local: it is cut to a
-  square, downsampled to about 128×128 px and saved in private app storage.
-  **Reset to "BD" icon** deletes it.
+- **Choose bubble image (.gif / .png)** keeps the picked image local. A still
+  image is cut to a square, downsampled to about 128×128 px and saved in
+  private app storage. An animated `.gif` plays in the bubble (Android 9+)
+  and stops when the bubble is hidden. **Reset to "BD" icon** deletes it.
+- **One tap while Rem speaks** stops the voice at once, clears the speech
+  pill and returns her to Idle; the card stays closed. One tap while she is
+  quiet opens or closes the card.
+- **Rem:** the app screen shows `Rem · <state>` with a short line and a name
+  field. Rem is a polite assistant in a maid outfit with sky-blue hair. Her
+  local memory (your name and a few likes) stays on this phone and is never
+  in a provider export.
 - Status label: `Ready` = waiting, `Reading screen…` while the screen is read,
   `Thinking…` when you send a question (bubble ring turns blue), `Speaking…`
   while Android TTS plays a reply (ring turns green).

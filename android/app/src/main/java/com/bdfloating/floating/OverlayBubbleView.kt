@@ -1,7 +1,6 @@
 package com.bdfloating.floating
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -9,6 +8,10 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
+import android.os.Build
 import android.os.SystemClock
 import android.util.TypedValue
 import android.view.HapticFeedbackConstants
@@ -94,13 +97,12 @@ class OverlayBubbleView(context: Context) : View(context) {
     typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     textSize = sp(15f)
   }
-  private val avatarPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
   private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     style = Paint.Style.FILL
   }
   private val clipPath = Path()
   private val avatarRect = RectF()
-  private var avatarBitmap: Bitmap? = null
+  private var avatarDrawable: Drawable? = null
   private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
   private val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
   private val doubleTapTimeout = ViewConfiguration.getDoubleTapTimeout().toLong()
@@ -154,28 +156,95 @@ class OverlayBubbleView(context: Context) : View(context) {
   }
 
   /**
-   * Load the private custom bubble image (downsampled to ~128 px) or fall back
-   * to the drawn "BD" badge. Old bitmaps are recycled before a reload.
+   * Load the private custom bubble image (animated GIF or still bitmap) or
+   * fall back to the drawn "BD" badge. Old drawables are stopped and
+   * recycled before a reload.
    */
   fun refreshAvatar() {
-    val next = FloatingAssistantAvatar.loadCustomBubbleBitmap(
+    stopAvatarAnimation()
+    val old = avatarDrawable
+    avatarDrawable = null
+    recycleAvatarDrawable(old)
+    avatarDrawable = FloatingAssistantAvatar.loadCustomBubbleDrawable(
       context,
       FloatingAssistantAvatar.CUSTOM_BUBBLE_PX,
     )
-    val old = avatarBitmap
-    avatarBitmap = next
-    if (old != null && old !== next && !old.isRecycled) {
-      old.recycle()
+    if (isAttachedToWindow && visibility == View.VISIBLE) {
+      startAvatarAnimation()
     }
     invalidate()
   }
 
-  /** Release the avatar bitmap when the overlay stops. */
+  /** Play the GIF only while the bubble is on screen. */
+  fun startAvatarAnimation() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+      return
+    }
+    val animated = avatarDrawable as? AnimatedImageDrawable ?: return
+    runCatching { animated.start() }
+  }
+
+  /** Stop the GIF when the bubble is hidden or removed (saves RAM). */
+  fun stopAvatarAnimation() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+      return
+    }
+    val animated = avatarDrawable as? AnimatedImageDrawable ?: return
+    runCatching { animated.stop() }
+  }
+
+  /** Release the avatar drawable when the overlay stops. */
   fun releaseAvatar() {
-    val old = avatarBitmap
-    avatarBitmap = null
-    if (old != null && !old.isRecycled) {
-      old.recycle()
+    stopAvatarAnimation()
+    val old = avatarDrawable
+    avatarDrawable = null
+    recycleAvatarDrawable(old)
+  }
+
+  private fun recycleAvatarDrawable(drawable: Drawable?) {
+    if (drawable == null) {
+      return
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      val animated = drawable as? AnimatedImageDrawable
+      if (animated != null) {
+        runCatching { animated.stop() }
+        runCatching { animated.recycle() }
+        return
+      }
+    }
+    val bitmapDrawable = drawable as? BitmapDrawable ?: return
+    val bitmap = bitmapDrawable.bitmap
+    if (bitmap != null && !bitmap.isRecycled) {
+      bitmap.recycle()
+    }
+  }
+
+  override fun onAttachedToWindow() {
+    super.onAttachedToWindow()
+    startAvatarAnimation()
+  }
+
+  override fun onDetachedFromWindow() {
+    stopAvatarAnimation()
+    super.onDetachedFromWindow()
+  }
+
+  override fun onWindowVisibilityChanged(visibility: Int) {
+    super.onWindowVisibilityChanged(visibility)
+    if (visibility == View.VISIBLE) {
+      startAvatarAnimation()
+    } else {
+      stopAvatarAnimation()
+    }
+  }
+
+  override fun onVisibilityChanged(changedView: View, visibility: Int) {
+    super.onVisibilityChanged(changedView, visibility)
+    if (visibility == View.VISIBLE) {
+      startAvatarAnimation()
+    } else {
+      stopAvatarAnimation()
     }
   }
 
@@ -199,15 +268,21 @@ class OverlayBubbleView(context: Context) : View(context) {
     // Keep the "BD" label in proportion with the bubble size.
     labelPaint.textSize = sp(bubbleSizeDp * 0.27f)
 
-    val avatar = avatarBitmap
+    val avatar = avatarDrawable
     if (avatar != null) {
-      // Circular-cropped private custom bubble image.
+      // Circular-cropped private custom bubble image (GIF or still).
       clipPath.reset()
       clipPath.addCircle(cx, cy, radius, Path.Direction.CW)
       val saveCount = canvas.save()
       canvas.clipPath(clipPath)
       avatarRect.set(cx - radius, cy - radius, cx + radius, cy + radius)
-      canvas.drawBitmap(avatar, null, avatarRect, avatarPaint)
+      avatar.setBounds(
+        avatarRect.left.toInt(),
+        avatarRect.top.toInt(),
+        avatarRect.right.toInt(),
+        avatarRect.bottom.toInt(),
+      )
+      avatar.draw(canvas)
       if (pressed) {
         scrimPaint.color = Color.argb(70, 0, 0, 0)
         canvas.drawCircle(cx, cy, radius, scrimPaint)

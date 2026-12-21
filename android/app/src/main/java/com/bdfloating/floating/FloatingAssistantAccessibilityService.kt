@@ -259,6 +259,40 @@ class FloatingAssistantAccessibilityService : AccessibilityService() {
     return result
   }
 
+  /**
+   * First editable, non-password text field in the active window. Used when
+   * no field has focus yet, so Rem can tap and type into it. The caller owns
+   * the returned node and should recycle it.
+   */
+  fun findEditableField(): AccessibilityNodeInfo? {
+    val root = runCatching { rootInActiveWindow }.getOrNull() ?: return null
+    return findEditable(root, 0)
+  }
+
+  private fun findEditable(
+    node: AccessibilityNodeInfo,
+    depth: Int,
+  ): AccessibilityNodeInfo? {
+    if (depth > MAX_DEPTH) {
+      runCatching { node.recycle() }
+      return null
+    }
+    val editable = runCatching { node.isEditable }.getOrDefault(false)
+    val password = runCatching { node.isPassword }.getOrDefault(false)
+    if (editable && !password) {
+      return node
+    }
+    for (i in 0 until node.childCount) {
+      val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+      val found = findEditable(child, depth + 1)
+      if (found != null) {
+        return found
+      }
+    }
+    runCatching { node.recycle() }
+    return null
+  }
+
   /** Single-finger tap gesture. Coordinates must already be edge-guarded. */
   fun tapAt(x: Int, y: Int): Boolean {
     val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
