@@ -1,13 +1,14 @@
 package com.bdfloating.floating
 
+import android.animation.ValueAnimator
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.Rect
 import android.graphics.RectF
-import android.graphics.Typeface
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
@@ -18,20 +19,25 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
-import android.view.ViewOutlineProvider
 import kotlin.math.hypot
+import kotlin.math.min
 
 /**
- * Draggable circular bubble. The service owns the window; this view only reports
- * touches so WindowManager position updates stay in one place.
+ * Draggable free-standing Rem character. The service owns the window; this
+ * view only reports touches so WindowManager position updates stay in one
+ * place.
+ *
+ * No circle mask, no ring and no letter badge: Rem is drawn at full height,
+ * or a picked `.gif` / `.png` is drawn uncropped with its own transparent
+ * background. Her idle bob, blink, mouth and pose come from one cheap
+ * `ValueAnimator` on a hardware layer, and the animator pauses whenever the
+ * bubble is hidden or the screen is off.
  *
  * Gestures, coordinated here so they never fight:
- * - single tap: open/close the expanded card
+ * - single tap: stop speech, else open/close the expanded card
  * - double tap: quick actions menu (includes Hide)
  * - press and hold: live voice + screen caption, release asks and speaks
  * - drag: move (the service snaps it to the nearest screen edge)
- *
- * Size and opacity are owned by the service (`applyBubbleAppearance`).
  */
 class OverlayBubbleView(context: Context) : View(context) {
 
@@ -54,17 +60,20 @@ class OverlayBubbleView(context: Context) : View(context) {
       invalidate()
     }
 
-  /** "idle", "thinking" or "speaking": shown as a ring + small status dot. */
+  /** "idle", "thinking", "speaking" or "searching". Drives her pose. */
   var statusState: String = "idle"
     set(value) {
-      val next = if (value == "thinking" || value == "speaking") value else "idle"
+      val next = when (value) {
+        "thinking", "speaking", "searching" -> value
+        else -> "idle"
+      }
       if (field != next) {
         field = next
         invalidate()
       }
     }
 
-  /** Bubble diameter in dp: 44 – 76, default 56. Set by the service. */
+  /** Character height in dp: 64 – 120, default 84. Set by the service. */
   var bubbleSizeDp: Int = DEFAULT_SIZE_DP
     set(value) {
       val next = value.coerceIn(MIN_SIZE_DP, MAX_SIZE_DP)
@@ -78,36 +87,13 @@ class OverlayBubbleView(context: Context) : View(context) {
   val bubbleSizePx: Int
     get() = dp(bubbleSizeDp)
 
-  private val density = resources.displayMetrics.density
-  private val circlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    style = Paint.Style.FILL
-  }
-  private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    style = Paint.Style.STROKE
-    strokeWidth = dp(2).toFloat()
-  }
-  private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    style = Paint.Style.FILL
-  }
-  private val badgeBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    style = Paint.Style.FILL
-  }
-  private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    textAlign = Paint.Align.CENTER
-    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    textSize = sp(15f)
-  }
-  private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    style = Paint.Style.FILL
-  }
-  private val clipPath = Path()
-  private val avatarRect = RectF()
+  private val frame = RectF()
+  private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
   private var avatarDrawable: Drawable? = null
   private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
   private val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
   private val doubleTapTimeout = ViewConfiguration.getDoubleTapTimeout().toLong()
   private val doubleTapSlop = dp(28).toFloat()
-  private val textBounds = Rect()
 
   private var downRawX = 0f
   private var downRawY = 0f
@@ -119,6 +105,32 @@ class OverlayBubbleView(context: Context) : View(context) {
   private var holding = false
   private var doubleTapCandidate = false
   private var lastTapUpAt = 0L
+
+  // One animator drives every pose, so the frame rate stays smooth and cheap.
+  private var animator: ValueAnimator? = null
+  private var screenOn = true
+  private var phase = 0f
+  private var eyeOpen = 1f
+  private var mouth = 0f
+  private var nextBlinkAt = 0L
+  private var blinkUntil = 0L
+  private var blinkCount = 0
+
+  private val screenReceiver = object : BroadcastReceiver() {
+    override fun onReceive(receiverContext: Context?, intent: Intent?) {
+      when (intent?.action) {
+        Intent.ACTION_SCREEN_OFF, Intent.ACTION_USER_PRESENT -> {
+          screenOn = intent.action != Intent.ACTION_SCREEN_OFF
+          updateAnimator()
+        }
+        Intent.ACTION_SCREEN_ON -> {
+          screenOn = true
+          updateAnimator()
+        }
+      }
+    }
+  }
+  private var receiverRegistered = false
 
   private val holdRunnable = Runnable {
     if (isDown && !dragging && !holding) {
@@ -142,23 +154,19 @@ class OverlayBubbleView(context: Context) : View(context) {
   init {
     isClickable = true
     isFocusable = false
+    background = null
+    elevation = 0f
     refreshAvatar()
     contentDescription =
-      "BD Assistant floating bubble. Tap to open, double tap for actions, hold to talk."
-    elevation = dp(8).toFloat()
-    outlineProvider = object : ViewOutlineProvider() {
-      override fun getOutline(view: View, outline: android.graphics.Outline) {
-        val inset = dp(4)
-        outline.setOval(inset, inset, view.width - inset, view.height - inset)
-      }
-    }
+      "Rem, your floating assistant. Tap to open, double tap for actions, hold to talk."
+    // Hardware layer: the character is redrawn from cached display lists.
     setLayerType(View.LAYER_TYPE_HARDWARE, null)
   }
 
   /**
    * Load the private custom bubble image (animated GIF or still bitmap) or
-   * fall back to the drawn "BD" badge. Old drawables are stopped before a
-   * reload so no animation runs in the background.
+   * fall back to the built-in Rem character. Old drawables are stopped before
+   * a reload so no animation runs in the background.
    */
   fun refreshAvatar() {
     stopAvatarAnimation()
@@ -172,8 +180,12 @@ class OverlayBubbleView(context: Context) : View(context) {
     if (isAttachedToWindow && visibility == View.VISIBLE) {
       startAvatarAnimation()
     }
+    updateAnimator()
     invalidate()
   }
+
+  /** True when the user picked their own image. */
+  fun hasCustomAvatar(): Boolean = avatarDrawable != null
 
   /** Play the GIF only while the bubble is on screen. */
   fun startAvatarAnimation() {
@@ -195,6 +207,7 @@ class OverlayBubbleView(context: Context) : View(context) {
 
   /** Release the avatar drawable when the overlay stops. */
   fun releaseAvatar() {
+    stopAnimator()
     stopAvatarAnimation()
     val old = avatarDrawable
     avatarDrawable = null
@@ -220,13 +233,96 @@ class OverlayBubbleView(context: Context) : View(context) {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Cheap procedural animation (hardware layer, property-free redraw)
+  // ---------------------------------------------------------------------------
+
+  private fun updateAnimator() {
+    val shouldRun = isAttachedToWindow &&
+      visibility == View.VISIBLE &&
+      windowVisibility == View.VISIBLE &&
+      screenOn
+    if (shouldRun) {
+      startAnimator()
+    } else {
+      stopAnimator()
+    }
+  }
+
+  private fun startAnimator() {
+    if (avatarDrawable != null) {
+      // A custom GIF or PNG animates itself; Rem's animator stops.
+      stopAnimator()
+      return
+    }
+    if (animator != null) {
+      return
+    }
+    if (nextBlinkAt == 0L) {
+      nextBlinkAt = SystemClock.uptimeMillis() + 2200L
+    }
+    val loop = ValueAnimator.ofFloat(0f, 1f).apply {
+      duration = LOOP_MS
+      repeatCount = ValueAnimator.INFINITE
+      repeatMode = ValueAnimator.RESTART
+      addUpdateListener { animation ->
+        phase = animation.animatedValue as Float
+        val now = SystemClock.uptimeMillis()
+        if (now >= nextBlinkAt) {
+          blinkUntil = now + 110L
+          blinkCount += 1
+          // Blink twice sometimes, then wait a little longer.
+          nextBlinkAt = now + if (blinkCount % 4 == 0) 5200L else 2600L
+        }
+        eyeOpen = if (now < blinkUntil) 0f else 1f
+        mouth = if (statusState == "speaking") {
+          (0.35f + 0.65f * Math.abs(Math.sin((phase * Math.PI * 6).toDouble())).toFloat())
+        } else {
+          0f
+        }
+        invalidate()
+      }
+      start()
+    }
+    animator = loop
+  }
+
+  private fun stopAnimator() {
+    animator?.cancel()
+    animator = null
+    eyeOpen = 1f
+    mouth = 0f
+  }
+
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
+    if (!receiverRegistered) {
+      runCatching {
+        val filter = IntentFilter().apply {
+          addAction(Intent.ACTION_SCREEN_OFF)
+          addAction(Intent.ACTION_SCREEN_ON)
+          addAction(Intent.ACTION_USER_PRESENT)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          context.registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+          @Suppress("UnspecifiedRegisterReceiverFlag")
+          context.registerReceiver(screenReceiver, filter)
+        }
+        receiverRegistered = true
+      }
+    }
     startAvatarAnimation()
+    updateAnimator()
   }
 
   override fun onDetachedFromWindow() {
+    stopAnimator()
     stopAvatarAnimation()
+    if (receiverRegistered) {
+      receiverRegistered = false
+      runCatching { context.unregisterReceiver(screenReceiver) }
+    }
     super.onDetachedFromWindow()
   }
 
@@ -237,6 +333,7 @@ class OverlayBubbleView(context: Context) : View(context) {
     } else {
       stopAvatarAnimation()
     }
+    updateAnimator()
   }
 
   override fun onVisibilityChanged(changedView: View, visibility: Int) {
@@ -246,15 +343,14 @@ class OverlayBubbleView(context: Context) : View(context) {
     } else {
       stopAvatarAnimation()
     }
+    updateAnimator()
   }
 
   private fun dp(value: Int): Int =
     TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
 
-  private fun sp(value: Float): Float =
-    TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, value, resources.displayMetrics)
-
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+    // Square touch window; she is drawn centred at full height.
     setMeasuredDimension(bubbleSizePx, bubbleSizePx)
   }
 
@@ -262,67 +358,54 @@ class OverlayBubbleView(context: Context) : View(context) {
     super.onDraw(canvas)
     val cx = width / 2f
     val cy = height / 2f
-    val center = minOf(cx, cy)
-    val radius = (center - dp(4)).coerceAtLeast(1f)
-
-    // Keep the "BD" label in proportion with the bubble size.
-    labelPaint.textSize = sp(bubbleSizeDp * 0.27f)
 
     val avatar = avatarDrawable
     if (avatar != null) {
-      // Circular-cropped private custom bubble image (GIF or still).
-      clipPath.reset()
-      clipPath.addCircle(cx, cy, radius, Path.Direction.CW)
-      val saveCount = canvas.save()
-      canvas.clipPath(clipPath)
-      avatarRect.set(cx - radius, cy - radius, cx + radius, cy + radius)
+      // Uncropped, aspect ratio kept, transparent background preserved.
+      val intrinsicW = avatar.intrinsicWidth.coerceAtLeast(1)
+      val intrinsicH = avatar.intrinsicHeight.coerceAtLeast(1)
+      val scale = min(width.toFloat() / intrinsicW, height.toFloat() / intrinsicH)
+      val drawW = intrinsicW * scale
+      val drawH = intrinsicH * scale
+      frame.set(cx - drawW / 2f, cy - drawH / 2f, cx + drawW / 2f, cy + drawH / 2f)
       avatar.setBounds(
-        avatarRect.left.toInt(),
-        avatarRect.top.toInt(),
-        avatarRect.right.toInt(),
-        avatarRect.bottom.toInt(),
+        frame.left.toInt(),
+        frame.top.toInt(),
+        frame.right.toInt(),
+        frame.bottom.toInt(),
       )
       avatar.draw(canvas)
       if (pressed) {
-        scrimPaint.color = Color.argb(70, 0, 0, 0)
-        canvas.drawCircle(cx, cy, radius, scrimPaint)
+        scrimPaint.color = Color.argb(48, 0, 0, 0)
+        canvas.drawRoundRect(frame, dp(12).toFloat(), dp(12).toFloat(), scrimPaint)
       }
-      canvas.restoreToCount(saveCount)
-    } else {
-      // Default crisp theme-aware "BD" badge.
-      circlePaint.color = if (pressed) palette.primaryDark else palette.primary
-      canvas.drawCircle(cx, cy, radius, circlePaint)
-      labelPaint.color = palette.onPrimary
-      val label = "BD"
-      labelPaint.getTextBounds(label, 0, label.length, textBounds)
-      val baseline = cy - (labelPaint.ascent() + labelPaint.descent()) / 2f
-      canvas.drawText(label, cx, baseline, labelPaint)
+      return
     }
 
-    val statusColor = when (statusState) {
-      "thinking" -> palette.info
-      "speaking" -> palette.success
-      else -> null
-    }
-    if (statusColor != null) {
-      ringPaint.color = statusColor
-      ringPaint.strokeWidth = dp(3).toFloat()
-    } else {
-      ringPaint.color = if (avatar != null) palette.surface else palette.onPrimary
-      ringPaint.alpha = if (avatar != null) 230 else if (pressed) 70 else 36
-      ringPaint.strokeWidth = dp(2).toFloat()
-    }
-    canvas.drawCircle(cx, cy, radius - dp(1), ringPaint)
-    ringPaint.alpha = 255
-
-    if (statusColor != null) {
-      val badgeRadius = dp(6).toFloat()
-      val badgeCx = cx + radius * 0.72f
-      val badgeCy = cy + radius * 0.72f
-      badgeBorderPaint.color = palette.surface
-      canvas.drawCircle(badgeCx, badgeCy, badgeRadius + dp(2), badgeBorderPaint)
-      badgePaint.color = statusColor
-      canvas.drawCircle(badgeCx, badgeCy, badgeRadius, badgePaint)
+    val characterHeight = height.toFloat() * 0.98f
+    val characterWidth = characterHeight * 0.72f
+    RemCharacterRenderer.draw(
+      canvas,
+      cx - characterWidth / 2f,
+      cy - characterHeight / 2f,
+      characterWidth,
+      characterHeight,
+      RemCharacterRenderer.Frame(
+        phase = phase,
+        eyeOpen = eyeOpen,
+        mouth = mouth,
+        state = when (statusState) {
+          "speaking" -> "speaking"
+          "thinking", "searching" -> "thinking"
+          else -> "idle"
+        },
+        hop = 0f,
+      ),
+    )
+    if (pressed) {
+      scrimPaint.color = Color.argb(40, 0, 0, 0)
+      frame.set(cx - characterWidth / 2f, cy - characterHeight / 2f, cx + characterWidth / 2f, cy + characterHeight / 2f)
+      canvas.drawRoundRect(frame, dp(12).toFloat(), dp(12).toFloat(), scrimPaint)
     }
   }
 
@@ -446,8 +529,9 @@ class OverlayBubbleView(context: Context) : View(context) {
   }
 
   companion object {
-    const val MIN_SIZE_DP = 44
-    const val MAX_SIZE_DP = 76
-    const val DEFAULT_SIZE_DP = 56
+    const val MIN_SIZE_DP = 64
+    const val MAX_SIZE_DP = 120
+    const val DEFAULT_SIZE_DP = 84
+    private const val LOOP_MS = 2600L
   }
 }

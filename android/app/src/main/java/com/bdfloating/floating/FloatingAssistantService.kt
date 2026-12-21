@@ -33,10 +33,13 @@ import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.bdfloating.R
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.WritableMap
 import java.util.UUID
+import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.roundToInt
 
@@ -72,6 +75,10 @@ class FloatingAssistantService :
 
     private const val NOTIFY_THROTTLE_MS = 400L
     private const val STOP_SAFETY_MS = 2500L
+    /** Streaming text is painted at most this often (60–80 ms batch). */
+    private const val STREAM_COALESCE_MS = 76L
+    /** IME changes smaller than this many px are ignored (no window moves). */
+    private const val IME_JITTER_PX = 8
 
     /** The Pet pill hides this long after the answer or speech ends. */
     private const val PET_PILL_HIDE_MS = 5000L
@@ -79,6 +86,9 @@ class FloatingAssistantService :
     private const val PILL_SUPPRESS_MS = 3000L
     /** Action step text ("Opening Chrome…") stays visible this long. */
     private const val STEP_PILL_MS = 2500L
+    /** Local app-launch phrases, checked before the model is called. */
+    private val APP_LAUNCH_PATTERN =
+      Regex("^(?:please\\s+)?(?:open|launch|start)\\s+(.+)$", RegexOption.IGNORE_CASE)
 
     const val PREFS_NAME = "bd_floating_assistant_prefs"
     const val KEY_SCREEN_ACTIONS = "screen_actions_enabled"
@@ -86,6 +96,9 @@ class FloatingAssistantService :
     const val KEY_WEB_SEARCH_MODE = "web_search_mode"
     const val KEY_BUBBLE_SIZE = "bubble_size_dp"
     const val KEY_BUBBLE_OPACITY = "bubble_opacity"
+    /** Last finished chat pairs, so collapsing or a restart keeps the chat. */
+    const val KEY_TRANSCRIPT = "chat_transcript"
+    private const val MAX_TRANSCRIPT_EXCHANGES = 20
 
     @Volatile
     var instance: FloatingAssistantService? = null
@@ -139,6 +152,7 @@ class FloatingAssistantService :
   private var lastPromptText = ""
   private var lastReplyText = ""
   private var activeRequestId = ""
+  private var pendingStreamText = ""
   private var isGenerating = false
   private var modelLabel = "Model"
   private var characterState = FloatingAssistantAvatar.STATE_IDLE
@@ -174,20 +188,30 @@ class FloatingAssistantService :
     }
   }
 
-  /** Re-run the keyboard shift after a layout pass, so heights are real. */
+  /** Re-check the reply viewport after the card lays out. Never moves it. */
   private val imeRunnable = Runnable { applyImeShift() }
 
+  /**
+   * Watchdog: if the host never answers a Stop, the card still leaves
+   * Thinking… and keeps any streamed text as a normal reply.
+   */
   private val stopSafetyRunnable = Runnable {
-    if (isGenerating) {
-      isGenerating = false
-      pendingPrompt = null
-      liveReply = ""
-      cardView?.setGenerating(false)
-      cardView?.setReplyText(buildTranscriptText())
-      cardView?.setStatus("Stopped.", false)
-      setBubbleStateInternal("idle")
-      updateNotification()
+    if (!isGenerating && pendingPrompt == null) {
+      return@Runnable
     }
+    isGenerating = false
+    val prompt = pendingPrompt
+    pendingPrompt = null
+    if (prompt != null && liveReply.isNotBlank()) {
+      exchanges.add(Exchange(prompt, liveReply.trim()))
+      persistTranscript()
+    }
+    liveReply = ""
+    cardView?.setGenerating(false)
+    cardView?.setReplyText(buildTranscriptText())
+    cardView?.setStatus("Stopped.", false)
+    setBubbleStateInternal("idle")
+    updateNotification()
   }
 
   private val ttsEvents = object : FloatingAssistantTts.Events {
@@ -254,7 +278,15 @@ class FloatingAssistantService :
     instance = this
     windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
     readBubbleAppearance()
+    restoreTranscript()
     createNotificationChannel()
+    // Build the launchable app index once, in the background, so "open
+    // YouTube" resolves without a slow PackageManager query per ask.
+    FloatingAppIndex.start(this)
+    // Warm the TTS engine now: the first spoken reply starts at once.
+    if (tts == null) {
+      tts = FloatingAssistantTts(applicationContext, ttsEvents)
+    }
     application.registerComponentCallbacks(configCallbacks)
   }
 
@@ -263,6 +295,7 @@ class FloatingAssistantService :
       instance = null
     }
     runCatching { application.unregisterComponentCallbacks(configCallbacks) }
+    FloatingAppIndex.stop(this)
     voiceListening = false
     holdActive = false
     hideCaption()
@@ -437,7 +470,7 @@ class FloatingAssistantService :
     )
     builder.addAction(
       0,
-      "Close",
+      "Stop",
       servicePendingIntent(ACTION_STOP, requestCode = 1),
     )
     return builder.build()
@@ -676,11 +709,26 @@ class FloatingAssistantService :
     finishHoldCapture(send = false)
   }
 
+  /**
+   * Stop is instant: the card leaves Thinking… in a few milliseconds, before
+   * the JS layer even answers. A partial answer that arrives later with the
+   * same request id replaces this "Stopped." line.
+   */
   private fun requestStopFromCard() {
-    cardView?.setStatus("Stopping…", false)
-    emitEvent(FloatingAssistantEvents.STOP, Arguments.createMap())
-    // If JS cannot answer, the card still returns to Ready by itself.
     mainHandler.removeCallbacks(stopSafetyRunnable)
+    mainHandler.removeCallbacks(streamFlushRunnable)
+    streamFlushScheduled = false
+    pendingStreamText = ""
+    if (isGenerating) {
+      isGenerating = false
+      cardView?.setGenerating(false)
+    }
+    cardView?.setStatus("Stopped.", false)
+    setBubbleStateInternal("idle")
+    updateNotification()
+    // The host aborts its fetch; this is a no-op when it already stopped.
+    emitEvent(FloatingAssistantEvents.STOP, Arguments.createMap())
+    // Keep the card honest if the host never answers.
     mainHandler.postDelayed(stopSafetyRunnable, STOP_SAFETY_MS)
   }
 
@@ -1050,9 +1098,11 @@ class FloatingAssistantService :
         WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
       PixelFormat.TRANSLUCENT,
     ).apply {
-      gravity = Gravity.TOP or Gravity.START
-      x = ((bounds.width - width) / 2).coerceAtLeast(0)
-      y = bounds.topInset + dp(10)
+      // Anchored at the top centre and never moved for the keyboard. Only
+      // the reply viewport shrinks, so the card cannot drop behind Gboard.
+      gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+      x = 0
+      y = bounds.topInset + dp(12)
       softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
         WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED
     }
@@ -1078,6 +1128,48 @@ class FloatingAssistantService :
       }
     } else {
       view.clearInputFocus()
+    }
+  }
+
+  /**
+   * Keep the finished pairs in private preferences. The card is a temporary
+   * window: collapsing it (or Android restarting the service) must never
+   * lose the chat or reset it to the welcome placeholder.
+   */
+  private fun persistTranscript() {
+    val array = JSONArray()
+    exchanges.takeLast(MAX_TRANSCRIPT_EXCHANGES).forEach { exchange ->
+      array.put(
+        JSONObject()
+          .put("p", exchange.prompt)
+          .put("r", exchange.reply),
+      )
+    }
+    runCatching {
+      getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .putString(KEY_TRANSCRIPT, array.toString())
+        .apply()
+    }
+  }
+
+  private fun restoreTranscript() {
+    val raw = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getString(KEY_TRANSCRIPT, null) ?: return
+    runCatching {
+      val array = JSONArray(raw)
+      exchanges.clear()
+      for (i in 0 until array.length()) {
+        val record = array.optJSONObject(i) ?: continue
+        val prompt = record.optString("p", "").trim()
+        val reply = record.optString("r", "").trim()
+        if (prompt.isEmpty() && reply.isEmpty()) {
+          continue
+        }
+        exchanges.add(Exchange(prompt, reply))
+      }
+      lastReplyText = exchanges.lastOrNull()?.reply.orEmpty()
+      lastPromptText = exchanges.lastOrNull()?.prompt.orEmpty()
     }
   }
 
@@ -1121,24 +1213,13 @@ class FloatingAssistantService :
         false
       }
     }
-    // Keep the input box and the whole action bar above the keyboard.
-    view.setOnApplyWindowInsetsListener { _, insets ->
-      val imeBottom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        insets.getInsets(WindowInsets.Type.ime()).bottom
-      } else {
-        0
-      }
-      lastImeBottom = imeBottom
-      mainHandler.removeCallbacks(imeRunnable)
-      mainHandler.post(imeRunnable)
+    // The card never moves for the keyboard: only the reply viewport shrinks.
+    // Reading insets here (and nowhere else) removes the old
+    // updateViewLayout feedback loop that made the window flash.
+    ViewCompat.setOnApplyWindowInsetsListener(view) { _, insets ->
+      val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+      syncReplyViewport(imeBottom)
       insets
-    }
-    // Heights are only real after a layout pass, so re-run the shift then.
-    view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-      if (cardShown) {
-        mainHandler.removeCallbacks(imeRunnable)
-        mainHandler.post(imeRunnable)
-      }
     }
 
     val params = cardLayoutParams(screenBounds())
@@ -1204,10 +1285,7 @@ class FloatingAssistantService :
     }
   }
 
-  /**
-   * IME height right now: window insets first, the visible display frame as a
-   * fallback for overlay windows that report no insets.
-   */
+  /** IME height right now, from the window insets or the visible frame. */
   private fun currentImeBottom(view: View, bounds: ScreenBounds): Int {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
       val fromInsets =
@@ -1222,17 +1300,21 @@ class FloatingAssistantService :
     return if (hidden > bounds.height * 0.12f) hidden else 0
   }
 
-  /** Move the card above the IME and shrink the reply viewport to fit. */
-  private fun applyImeShift() {
+  /**
+   * Shrink or restore the reply viewport only. The card window keeps its
+   * fixed top anchor, so the input row, Send/Stop and the chip bar always
+   * stay visible above Gboard. Ignores tiny inset jitter (8 px or less).
+   */
+  private fun syncReplyViewport(imeBottom: Int) {
     if (!cardShown) {
       return
     }
     val view = cardView ?: return
-    val params = cardParams ?: return
-    val bounds = screenBounds()
-    val baseY = bounds.topInset + dp(10)
-    val imeBottom = currentImeBottom(view, bounds)
+    if (kotlin.math.abs(imeBottom - lastImeBottom) <= IME_JITTER_PX) {
+      return
+    }
     lastImeBottom = imeBottom
+    val bounds = screenBounds()
     val keyboardOpen = imeBottom > 0
     view.setReplyHeightPx(
       if (keyboardOpen) {
@@ -1241,15 +1323,16 @@ class FloatingAssistantService :
         (bounds.height * 0.34f).toInt()
       },
     )
-    val height = view.height
-    val targetY = if (keyboardOpen && height > 0) {
-      (bounds.height - imeBottom - height - dp(8)).coerceAtLeast(bounds.topInset + dp(4))
-    } else {
-      baseY
+  }
+
+  /** Re-read the IME height after a layout pass, without moving the window. */
+  private fun applyImeShift() {
+    if (!cardShown) {
+      return
     }
-    if (params.y != targetY) {
-      params.y = targetY
-      updateViewLayoutSafely(view, params)
+    val view = cardView ?: return
+    if (lastImeBottom == 0) {
+      syncReplyViewport(currentImeBottom(view, screenBounds()))
     }
   }
 
@@ -1264,6 +1347,11 @@ class FloatingAssistantService :
   private fun startAsk(prompt: String, speakWhenDone: Boolean = false) {
     val clean = prompt.trim()
     if (clean.isEmpty()) {
+      return
+    }
+    // A clear "open <app>" never goes to the model: Rem launches the app
+    // from the in-memory index and the answer costs no tokens.
+    if (tryLocalAppLaunch(clean)) {
       return
     }
     speakReplyWhenDone = speakWhenDone
@@ -1300,6 +1388,49 @@ class FloatingAssistantService :
 
   override fun onStopGenerating() {
     requestStopFromCard()
+  }
+
+  /**
+   * Local app launch: "open YouTube", "launch Chrome", "open Settings app"
+   * and similar. Runs only when the user turned on safe phone actions, so a
+   * plain chat can never launch an app by accident. Sensitive apps
+   * (Settings, banking, messages) still ask for one tap in the card.
+   */
+  private fun tryLocalAppLaunch(prompt: String): Boolean {
+    if (!screenActionsEnabled()) {
+      return false
+    }
+    val match = APP_LAUNCH_PATTERN.matchEntire(prompt) ?: return false
+    val raw = match.groupValues[1].trim()
+    if (raw.isEmpty()) {
+      return false
+    }
+    val name = raw
+      .replace(Regex("\\s+(?:app|application)$", RegexOption.IGNORE_CASE), "")
+      .trim()
+    if (name.isEmpty() || name.length > 60) {
+      return false
+    }
+    val service = FloatingAssistantAccessibilityService.instance ?: return false
+    val packageName = FloatingAppIndex.resolve(name) ?: return false
+    val args = JSONObject().apply { put("packageName", packageName) }
+    if (FloatingActionExecutor.isSensitivePackage(packageName)) {
+      pendingActionKind = FloatingActionExecutor.KIND_OPEN_APP
+      pendingActionArgs = args.toString()
+      if (!cardShown) {
+        showCard()
+      }
+      cardView?.requestConfirmation(
+        FloatingActionExecutor.confirmationMessage(
+          FloatingActionExecutor.KIND_OPEN_APP,
+          args,
+          FloatingAppIndex.labelFor(packageName) ?: name,
+        ),
+      )
+      return true
+    }
+    executeScreenAction(service, FloatingActionExecutor.KIND_OPEN_APP, args)
+    return true
   }
 
   override fun onPlayPause() {
@@ -1341,8 +1472,12 @@ class FloatingAssistantService :
     liveReply = ""
     lastPromptText = ""
     lastReplyText = ""
+    pendingStreamText = ""
+    streamFlushScheduled = false
+    mainHandler.removeCallbacks(streamFlushRunnable)
     isGenerating = false
     exchanges.clear()
+    persistTranscript()
     stopTtsQuietly()
   }
 
@@ -1825,13 +1960,44 @@ class FloatingAssistantService :
   // Calls from JavaScript (through FloatingAssistantModule)
   // ---------------------------------------------------------------------------
 
+  /**
+   * Streaming text arrives every few characters. Keep the newest text and
+   * paint it at most once per [STREAM_COALESCE_MS], so neither the overlay
+   * nor the transcript re-render runs on every token.
+   */
   fun showStreamChunk(requestId: String, fullText: String) {
     if (requestId != activeRequestId || pendingPrompt == null) {
       return
     }
-    liveReply = fullText
+    pendingStreamText = fullText
+    if (streamFlushScheduled) {
+      return
+    }
+    streamFlushScheduled = true
+    mainHandler.postDelayed(streamFlushRunnable, STREAM_COALESCE_MS)
+  }
+
+  private var streamFlushScheduled = false
+
+  private val streamFlushRunnable = Runnable {
+    streamFlushScheduled = false
+    val text = pendingStreamText
+    if (text.isEmpty() || pendingPrompt == null) {
+      return@Runnable
+    }
+    liveReply = text
     lastReplyText = ""
     cardView?.setReplyText(buildTranscriptText())
+  }
+
+  /** Paint the newest streamed text now, before the final reply. */
+  private fun flushStreamText() {
+    mainHandler.removeCallbacks(streamFlushRunnable)
+    streamFlushScheduled = false
+    if (pendingStreamText.isNotEmpty()) {
+      liveReply = pendingStreamText
+      pendingStreamText = ""
+    }
   }
 
   fun showReply(requestId: String, reply: String) {
@@ -1839,11 +2005,14 @@ class FloatingAssistantService :
       return
     }
     mainHandler.removeCallbacks(stopSafetyRunnable)
+    mainHandler.removeCallbacks(streamFlushRunnable)
+    pendingStreamText = ""
     val clean = reply.trim()
     val prompt = pendingPrompt
     if (prompt != null) {
       exchanges.add(Exchange(prompt, clean))
       pendingPrompt = null
+      persistTranscript()
     }
     liveReply = ""
     lastReplyText = clean
@@ -1878,6 +2047,8 @@ class FloatingAssistantService :
       return
     }
     mainHandler.removeCallbacks(stopSafetyRunnable)
+    mainHandler.removeCallbacks(streamFlushRunnable)
+    pendingStreamText = ""
     val text = message.trim().ifEmpty { "Something went wrong." }
     val prompt = pendingPrompt
     if (prompt != null) {

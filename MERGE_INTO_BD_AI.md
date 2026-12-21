@@ -653,8 +653,17 @@ Gradle, and deletes the temp file in an `if: always()` step.
   inward side: `Thinking…`, `Searching web…`, `Speaking…` or a 1–2 line
   preview of the newest reply. It is touch-through and hides about 5 s after
   speech ends. Position and text rules live in `src/floating/petPill.ts`.
+- **Rem character, not a circle:** `OverlayBubbleView` has no circular
+  background, no border ring and no letter badge. `RemCharacterRenderer.kt`
+  draws a chibi maid (sky-blue bob with the long bang, pink X hairpin and
+  ribbon, white frilled headband, one big blue eye, black dress, white
+  apron) straight on the Canvas at 72 : 100 width to height. She is 84 dp
+  tall by default (64–120 dp from the size slider). Her idle bob, blink,
+  speaking mouth, thinking tilt and sparkles come from one `ValueAnimator`
+  on a `LAYER_TYPE_HARDWARE` layer. The animator pauses when the bubble is
+  hidden, detached, or the screen is off (`ACTION_SCREEN_OFF`).
 - **Bubble size and opacity:** the app screen has **Bubble size**
-  (44/52/56/64/76 dp, default 56) and **Bubble opacity** (40/60/80/100 %,
+  (64/72/84/96/120 dp, default 84) and **Bubble opacity** (40/60/80/100 %,
   default 100 %). Both are saved under `bd.floating.bubble.v1` and pushed
   immediately with `setBubbleAppearance(sizeDp, opacity)`; the service
   re-snaps the bubble to its edge with the new size.
@@ -667,14 +676,16 @@ Gradle, and deletes the temp file in an `if: always()` step.
   `FloatingAssistantService.onBubbleTap()`. **Double tap** opens
   `OverlayQuickMenuView` (with **Hide bubble**). **Press and hold** reads the
   screen with the accessibility service and starts live speech recognition.
-- **Animated `.gif` avatar:** **Choose bubble image (.gif / .png)** accepts
-  both. A GIF is kept as `filesDir/bubble_avatar.gif` (8 MB max) and played
-  by `AnimatedImageDrawable` on Android 9+ only while the bubble is visible;
-  a still image stays a 128×128 private PNG. The two files replace each
-  other, and **Reset to "BD" icon** deletes both. React Native previews can
-  show `.gif` because `android/app/build.gradle` adds
-  `com.facebook.fresco:animated-gif:3.6.0`, matching the Fresco version of
-  `react-native` 0.83.1.
+- **Custom `.gif` / `.png` avatar:** **Choose bubble image (.gif / .png)**
+  accepts both. A GIF is kept as `filesDir/bubble_avatar.gif` (8 MB max) and
+  played by `AnimatedImageDrawable` on Android 9+ only while the bubble is
+  visible. A still image keeps its whole picture, aspect ratio and alpha,
+  scaled to 256 px on the long side (no square crop), in
+  `filesDir/bubble_avatar.png`. The bubble draws it uncropped and centred,
+  and the two files replace each other. **Reset to Rem character** deletes
+  both and Rem returns. React Native previews can show `.gif` because
+  `android/app/build.gradle` adds `com.facebook.fresco:animated-gif:3.6.0`,
+  matching the Fresco version of `react-native` 0.83.1.
 - While holding, `OverlayCaptionView` shows a `#CC111318` pill under the status
   bar with white `#FFFFFF` live words (`Listening… <words>`).
 - **Windowless voice (hold to talk):** on release the pill disappears, the card
@@ -713,6 +724,44 @@ Gradle, and deletes the temp file in an `if: always()` step.
   quick chips (Summarize, Explain, Key points, Search web); a chip calls
   `prefillPrompt()` and never sends silently. Add
   `FLAG_GRANT_READ_URI_PERMISSION` if you forward `EXTRA_STREAM` yourself.
+## 9. Speed pass, keyboard fix, persistence and local app launch
+
+- **Streaming stays smooth:** `src/floating/streamThrottle.ts` batches token
+  updates to one paint per 76 ms before they touch the store or the bridge;
+  the service coalesces `showStreamChunk` the same way and never re-renders
+  the full transcript per character.
+- **App index:** `FloatingAppIndex.kt` keeps launchable labels and packages
+  in RAM from service start, refreshes only on package add/remove/change, and
+  serves `open_app_name` in a few string compares. `Read screen` now skips
+  invisible nodes and is bounded to depth 30 / 1200 nodes.
+- **TTS is warmed:** the service creates `FloatingAssistantTts` in
+  `onCreate()`, so the first reply does not wait for engine init.
+- **Debounced storage:** `persistSettings`, `persistNotes`, `persistHistory`
+  and `persistProviderState` write 300 ms after the last change, newest value
+  per key. `flushStorageWrites()` writes everything at once.
+- **Keyboard flicker:** the card is anchored at
+  `Gravity.TOP or Gravity.CENTER_HORIZONTAL` with
+  `y = statusBarHeight + 12 dp` and is **never** moved for the IME. A
+  `ViewCompat.setOnApplyWindowInsetsListener` reads
+  `WindowInsetsCompat.Type.ime()` and only shrinks the reply `ScrollView`
+  when the height changes by more than 8 px. The old layout-change →
+  `updateViewLayout` loop is gone, so the card cannot flash or drop behind
+  Gboard.
+- **Chat persistence:** finished pairs are saved in private preferences
+  (`chat_transcript`, last 20 pairs). Collapsing the card, or Android
+  restarting the service, shows the same chat and the reply, never the empty
+  welcome text. A minimized `Thinking…` ask keeps its prompt locally.
+- **Instant Stop:** `Stop` leaves `Thinking…` immediately (state `idle`,
+  button back to `Send`) and still keeps any streamed text; a 2.5 s watchdog
+  commits the partial answer if the host never answers.
+- **Local `open <app>`:** with safe phone actions on, `open YouTube`,
+  `launch Chrome` and `open YouTube app` are matched in
+  `FloatingAssistantService.tryLocalAppLaunch()` before the model call and
+  launch from the app index with `Opening YouTube…` in the pill. Sensitive
+  apps still ask for one tap.
+- **Notification actions:** the ongoing notification always has explicit
+  `Show bubble` and `Stop` actions (plus `Stop reply` and `New chat` while
+  the bubble is shown), all with `PendingIntent.FLAG_IMMUTABLE`.
 - Card replies are cleaned with `FloatingReplyFormat` (no raw `**`, `###` or
   backticks; headings without a space and bold across lines are handled too)
   and source chips are compact: `Sources (2): [1] example.com ·

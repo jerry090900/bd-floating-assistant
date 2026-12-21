@@ -99,12 +99,12 @@ class OverlayAssistantCardView(
       gravity = Gravity.CENTER_VERTICAL
     }
     characterView = TextView(context).apply {
-      text = "BD"
+      text = "Rem"
       gravity = Gravity.CENTER
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
       setTypeface(typeface, Typeface.BOLD)
       setTextColor(palette.onPrimary)
-      contentDescription = "BD Assistant"
+      contentDescription = "Rem"
     }
     header.addView(
       characterView,
@@ -119,7 +119,7 @@ class OverlayAssistantCardView(
       gravity = Gravity.CENTER_VERTICAL
     }
     titleView = TextView(context).apply {
-      text = "BD Assistant"
+      text = "Rem"
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
       setTypeface(typeface, Typeface.BOLD)
       setTextColor(palette.text)
@@ -647,7 +647,7 @@ class OverlayAssistantCardView(
 
   private fun updateCharacterBadge() {
     characterView.contentDescription =
-      "BD Assistant, ${FloatingAssistantAvatar.stateLabel(characterState)}"
+      "Rem, ${FloatingAssistantAvatar.stateLabel(characterState)}"
   }
 
   /** Show the confirmation prompt before a sensitive screen action runs. */

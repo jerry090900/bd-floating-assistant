@@ -45,6 +45,7 @@ import {
 } from './webSearchPrefs';
 import { shouldSearchWeb } from './webAuto';
 import { resolveStopOutcome } from './stopState';
+import { createStreamBatcher, type StreamBatcher } from './streamThrottle';
 import { runFloatingWebResearch } from './webSearch';
 import type {
   FloatingAskChunkListener,
@@ -128,6 +129,8 @@ export function connectFloatingHost(
   let webAbort: AbortController | null = null;
   // Latest streamed text, so Stop can keep the partial answer.
   let lastAccumulated = '';
+  // One stream batcher at a time, so Stop and New chat can cancel it.
+  let activeBatcher: StreamBatcher | null = null;
 
   const setBubbleState = (
     state: 'idle' | 'thinking' | 'speaking' | 'searching',
@@ -299,16 +302,26 @@ export function connectFloatingHost(
         let accumulated = '';
         let sourceFooter = '';
         lastAccumulated = '';
+        // Batch tokens to ~76 ms, so neither the store nor the bridge is
+        // flooded on every character.
+        activeBatcher?.cancel();
+        const streamBatcher = createStreamBatcher(text => {
+          if (activeAskId !== requestId) {
+            return;
+          }
+          store.getState().appendStreamChunk(text);
+          if (isFloatingNativeAvailable()) {
+            floatingBridge.sendStreamChunk(requestId, text);
+          }
+        });
+        activeBatcher = streamBatcher;
         const onChunk: FloatingAskChunkListener = chunk => {
           if (activeAskId !== requestId || !chunk) {
             return;
           }
           accumulated += chunk;
           lastAccumulated = accumulated;
-          store.getState().appendStreamChunk(accumulated);
-          if (isFloatingNativeAvailable()) {
-            floatingBridge.sendStreamChunk(requestId, accumulated);
-          }
+          streamBatcher.push(accumulated);
         };
 
         const askWithWeb = async (): Promise<string> => {
@@ -367,6 +380,10 @@ export function connectFloatingHost(
               return;
             }
             activeAskId = null;
+            streamBatcher.cancel();
+            if (activeBatcher === streamBatcher) {
+              activeBatcher = null;
+            }
             const finalReply = (
               reply && reply.trim().length > 0 ? reply : accumulated
             ).trim();
@@ -395,6 +412,10 @@ export function connectFloatingHost(
               return;
             }
             activeAskId = null;
+            streamBatcher.cancel();
+            if (activeBatcher === streamBatcher) {
+              activeBatcher = null;
+            }
             if (isAbortError(error) && accumulated.trim()) {
               const partial = accumulated.trim();
               store.getState().completeAsk(partial);
@@ -460,6 +481,8 @@ export function connectFloatingHost(
           // Ignore abort failures.
         }
         webAbort = null;
+        activeBatcher?.cancel();
+        activeBatcher = null;
         const stoppedId = activeAskId;
         if (!stoppedId) {
           return;
@@ -492,6 +515,8 @@ export function connectFloatingHost(
   );
 
   const clearConversationEverywhere = (message: string): void => {
+    activeBatcher?.cancel();
+    activeBatcher = null;
     if (activeAskId) {
       activeAskId = null;
       if (typeof adapter.onStopAsk === 'function') {

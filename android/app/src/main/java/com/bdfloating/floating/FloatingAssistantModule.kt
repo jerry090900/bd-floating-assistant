@@ -29,6 +29,7 @@ import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.facebook.react.modules.core.PermissionAwareActivity
 import com.facebook.react.modules.core.PermissionListener
 import java.io.FileOutputStream
+import kotlin.math.roundToInt
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 
@@ -754,7 +755,8 @@ class FloatingAssistantModule(
       if (maxSide <= 0) {
         return false
       }
-      val target = FloatingAssistantAvatar.CUSTOM_BUBBLE_PX
+      // Keep the whole picture: no square crop, transparency preserved.
+      val target = 256
       var sample = 1
       while (maxSide / (sample * 2) >= target) {
         sample *= 2
@@ -766,22 +768,22 @@ class FloatingAssistantModule(
           BitmapFactory.Options().apply { inSampleSize = sample },
         )
       } ?: return false
-      val side = minOf(decoded.width, decoded.height).coerceAtLeast(1)
-      val square = Bitmap.createBitmap(
+      val scale = minOf(
+        target.toFloat() / decoded.width.coerceAtLeast(1),
+        target.toFloat() / decoded.height.coerceAtLeast(1),
+      ).coerceAtMost(1f)
+      val scaledWidth = (decoded.width * scale).roundToInt().coerceAtLeast(1)
+      val scaledHeight = (decoded.height * scale).roundToInt().coerceAtLeast(1)
+      val scaled = Bitmap.createScaledBitmap(
         decoded,
-        (decoded.width - side) / 2,
-        (decoded.height - side) / 2,
-        side,
-        side,
+        scaledWidth,
+        scaledHeight,
+        true,
       )
-      val scaled = Bitmap.createScaledBitmap(square, target, target, true)
       val saved = FileOutputStream(
         FloatingAssistantAvatar.customBubbleFile(reactContext),
       ).use { out -> scaled.compress(Bitmap.CompressFormat.PNG, 92, out) }
-      if (square !== decoded) {
-        square.recycle()
-      }
-      if (scaled !== square && scaled !== decoded) {
+      if (scaled !== decoded) {
         scaled.recycle()
       }
       decoded.recycle()

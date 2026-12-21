@@ -362,6 +362,12 @@ object FloatingActionExecutor {
     if (clean.isEmpty()) {
       return null
     }
+    // Fast path: the index is already in RAM, so this is a few string
+    // compares instead of a PackageManager query.
+    FloatingAppIndex.resolve(clean)?.let { return it }
+    if (FloatingAppIndex.isReady()) {
+      return null
+    }
     val launcherIntent = Intent(Intent.ACTION_MAIN)
       .addCategory(Intent.CATEGORY_LAUNCHER)
     val infos = try {
@@ -414,6 +420,7 @@ object FloatingActionExecutor {
     if (clean.isEmpty()) {
       return null
     }
+    FloatingAppIndex.labelFor(clean)?.let { return it }
     return runCatching {
       val info = service.packageManager.getApplicationInfo(clean, 0)
       service.packageManager.getApplicationLabel(info).toString()

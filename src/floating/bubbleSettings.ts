@@ -3,12 +3,12 @@
  *
  * The app screen saves the values and pushes them to the overlay at once.
  * Kotlin mirror: `FloatingAssistantService.applyBubbleAppearance` uses the same
- * 44–76 dp and 40–100 % limits. Pure TypeScript so Jest can test it.
+ * 64–120 dp and 40–100 % limits. Pure TypeScript so Jest can test it.
  */
 
-export const BUBBLE_SIZE_MIN_DP = 44;
-export const BUBBLE_SIZE_MAX_DP = 76;
-export const BUBBLE_SIZE_DEFAULT_DP = 56;
+export const BUBBLE_SIZE_MIN_DP = 64;
+export const BUBBLE_SIZE_MAX_DP = 120;
+export const BUBBLE_SIZE_DEFAULT_DP = 84;
 
 export const BUBBLE_OPACITY_MIN = 0.4;
 export const BUBBLE_OPACITY_MAX = 1;
@@ -17,13 +17,13 @@ export const BUBBLE_OPACITY_DEFAULT = 1;
 export const BUBBLE_STORAGE_KEY = 'bd.floating.bubble.v1';
 
 /** Offered sizes in the app screen, in dp. */
-export const BUBBLE_SIZE_OPTIONS: readonly number[] = [44, 52, 56, 64, 76];
+export const BUBBLE_SIZE_OPTIONS: readonly number[] = [64, 72, 84, 96, 120];
 
 /** Offered opacities in the app screen, as a fraction. */
 export const BUBBLE_OPACITY_OPTIONS: readonly number[] = [0.4, 0.6, 0.8, 1];
 
 export interface BubbleSettings {
-  /** Bubble diameter in dp. */
+  /** Character height in dp. */
   sizeDp: number;
   /** 0.4 – 1.0, applied as the view alpha. */
   opacity: number;

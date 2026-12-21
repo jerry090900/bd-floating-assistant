@@ -195,6 +195,11 @@ class FloatingAssistantAccessibilityService : AccessibilityService() {
       runCatching { node.recycle() }
       return null
     }
+    // Skip hidden and decorative subtrees: they cost time and add no text.
+    if (!runCatching { node.isVisibleToUser }.getOrDefault(true)) {
+      runCatching { node.recycle() }
+      return null
+    }
     val rect = Rect()
     node.getBoundsInScreen(rect)
     val bounds = ScreenBounds(rect.left, rect.top, rect.right, rect.bottom)
@@ -319,8 +324,8 @@ class FloatingAssistantAccessibilityService : AccessibilityService() {
     var instance: FloatingAssistantAccessibilityService? = null
       private set
 
-    const val MAX_DEPTH = 60
-    const val MAX_NODES = 2500
+    const val MAX_DEPTH = 30
+    const val MAX_NODES = 1200
 
     fun isConnected(): Boolean = instance != null
   }

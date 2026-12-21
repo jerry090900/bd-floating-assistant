@@ -19,6 +19,21 @@ describe('phone commands', () => {
     });
   });
 
+  test('handles "open YouTube app" and "launch Chrome app"', () => {
+    expect(parsePhoneCommand('open YouTube app')).toEqual({
+      kind: 'open_app_name',
+      args: { name: 'YouTube' },
+    });
+    expect(parsePhoneCommand('launch Chrome application')).toEqual({
+      kind: 'open_app_name',
+      args: { name: 'Chrome' },
+    });
+    expect(parsePhoneCommand('please open Settings')).toEqual({
+      kind: 'open_app_name',
+      args: { name: 'Settings' },
+    });
+  });
+
   test('keeps a package name explicit', () => {
     expect(parsePhoneCommand('open com.android.chrome')).toEqual({
       kind: 'open_app',

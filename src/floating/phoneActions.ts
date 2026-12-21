@@ -118,9 +118,12 @@ export function parsePhoneCommand(text: string): PhoneAction | null {
   }
   const open = clean.match(/^(?:please\s+)?(?:open|launch|start)\s+(.+)$/i);
   if (open) {
-    const name = cleanQuery(open[1]);
+    // "open YouTube app" means the app named YouTube.
+    const name = cleanQuery(open[1])
+      .replace(/\s+(?:app|application)$/i, '')
+      .trim()
     if (!name) {
-      return null;
+      return null
     }
     // `open com.example.app` stays an explicit package request.
     if (/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/i.test(name)) {

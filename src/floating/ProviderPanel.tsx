@@ -650,8 +650,8 @@ export function ProviderPanel({
       setPersonaError(!picked);
       setPersonaMessage(
         picked
-          ? 'Custom bubble image saved on this phone.'
-          : 'No image picked. The "BD" badge stays.',
+          ? 'Custom image saved on this phone. It shows uncropped in Rem\'s place.'
+          : 'No image picked. Rem stays on screen.',
       );
     } finally {
       setAvatarBusy(false);
@@ -664,7 +664,7 @@ export function ProviderPanel({
       await floatingBridge.resetBubbleImage();
       await refreshNativeStatus();
       setPersonaError(false);
-      setPersonaMessage('Bubble icon reset to "BD".');
+      setPersonaMessage('Reset to Rem character.');
     } finally {
       setAvatarBusy(false);
     }
@@ -1954,8 +1954,8 @@ export function ProviderPanel({
           </Text>
           <Text style={[styles.caption, { color: colors.textMuted }]}>
             {nativeStatus.customBubbleImage
-              ? 'Custom image on this phone. GIF avatars play in the bubble.'
-              : 'Default "BD" badge. Pick a .gif or .png to change it.'}
+              ? 'Custom image on this phone. It shows uncropped, with a GIF playing when it has one.'
+              : 'Built-in Rem character. Pick a .gif or .png to show your own image instead.'}
           </Text>
         </View>
       </View>
@@ -1971,7 +1971,7 @@ export function ProviderPanel({
         />
         <SmallButton
           testID="reset-bubble-image-button"
-          label={'Reset to "BD" icon'}
+          label="Reset to Rem character"
           onPress={() => {
             handleResetAvatar().catch(() => undefined);
           }}

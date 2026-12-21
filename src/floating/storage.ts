@@ -79,6 +79,74 @@ export {
   removeValue as removeStorageValue,
 };
 
+/**
+ * Writes are debounced: typing, picking a model or streaming a reply can
+ * request the same save many times per second. Only the newest value per key
+ * is written, 300 ms after the last change, so JS frames stay free. The
+ * returned promise still resolves after the real write, so `await` keeps its
+ * meaning.
+ */
+export const STORAGE_DEBOUNCE_MS = 300;
+
+interface PendingWrite {
+  value: string;
+  timer: ReturnType<typeof setTimeout> | null;
+  waiters: Array<() => void>;
+}
+
+const pendingWrites = new Map<string, PendingWrite>();
+
+async function writeNow(key: string, value: string): Promise<void> {
+  try {
+    await writeValue(key, value);
+  } catch {
+    // The memory copy still holds the value for this session.
+  }
+}
+
+function scheduleValue(key: string, value: string): Promise<void> {
+  return new Promise<void>(resolve => {
+    const existing = pendingWrites.get(key);
+    if (existing) {
+      existing.value = value;
+      existing.waiters.push(resolve);
+      return;
+    }
+    const pending: PendingWrite = { value, timer: null, waiters: [resolve] };
+    pending.timer = setTimeout(() => {
+      pending.timer = null;
+      if (pendingWrites.get(key) === pending) {
+        pendingWrites.delete(key);
+      }
+      const waiters = pending.waiters.splice(0);
+      writeNow(key, pending.value)
+        .finally(() => {
+          waiters.forEach(finish => finish());
+        });
+    }, STORAGE_DEBOUNCE_MS);
+    pendingWrites.set(key, pending);
+  });
+}
+
+/** Write every pending value now. Call it on pause and before app close. */
+export async function flushStorageWrites(): Promise<void> {
+  const entries = Array.from(pendingWrites.entries());
+  await Promise.all(
+    entries.map(async ([key, pending]) => {
+      if (pending.timer !== null) {
+        clearTimeout(pending.timer);
+        pending.timer = null;
+      }
+      if (pendingWrites.get(key) === pending) {
+        pendingWrites.delete(key);
+      }
+      const waiters = pending.waiters.splice(0);
+      await writeNow(key, pending.value);
+      waiters.forEach(finish => finish());
+    }),
+  );
+}
+
 export async function loadScreenActionsEnabled(): Promise<boolean> {
   const raw = await readValue(STORAGE_KEYS.screenActions);
   return raw === 'true';
@@ -100,7 +168,7 @@ export async function loadSettings(): Promise<FloatingSettings> {
 export async function persistSettings(
   settings: FloatingSettings,
 ): Promise<void> {
-  await writeValue(
+  await scheduleValue(
     STORAGE_KEYS.settings,
     JSON.stringify(normalizeSettings(settings)),
   );
@@ -135,7 +203,7 @@ export async function loadNotes(): Promise<FloatingNote[]> {
 }
 
 export async function persistNotes(notes: FloatingNote[]): Promise<void> {
-  await writeValue(
+  await scheduleValue(
     STORAGE_KEYS.notes,
     JSON.stringify(notes.slice(-MAX_NOTES)),
   );
@@ -174,7 +242,7 @@ export async function loadHistory(): Promise<FloatingConversationMessage[]> {
 export async function persistHistory(
   messages: FloatingConversationMessage[],
 ): Promise<void> {
-  await writeValue(
+  await scheduleValue(
     STORAGE_KEYS.history,
     JSON.stringify(messages.slice(-MAX_HISTORY_MESSAGES)),
   );
@@ -182,6 +250,7 @@ export async function persistHistory(
 
 export function resetStorageMemoryForTests(): void {
   memory.clear();
+  pendingWrites.clear();
 }
 
 function profileKeyStorageKey(profileId: string): string {
@@ -203,7 +272,7 @@ export async function persistProviderState(
     delete rest.apiKey;
     return rest;
   });
-  await writeValue(
+  await scheduleValue(
     PROVIDER_STORAGE_KEYS.state,
     JSON.stringify({
       profiles: safeProfiles,
@@ -211,9 +280,11 @@ export async function persistProviderState(
       fallbackProfileId: state.fallbackProfileId,
     }),
   );
-  for (const profile of state.profiles) {
-    await writeValue(profileKeyStorageKey(profile.id), profile.apiKey);
-  }
+  await Promise.all(
+    state.profiles.map(profile =>
+      scheduleValue(profileKeyStorageKey(profile.id), profile.apiKey),
+    ),
+  );
   return state;
 }
 

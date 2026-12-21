@@ -172,13 +172,17 @@ API keys over plain HTTP to a public server.
    profiles are added; existing profiles stay untouched.
 
 ### Bubble and status
-- The floating bubble shows a circular `BD` badge drawn in code. It is still
-  draggable and snaps to the left or right edge (no drag-to-close target;
-  use double tap → Hide bubble or the notification).
+- The floating bubble is a living chibi **Rem** character drawn in code, with
+  no circle, ring or letter badge. She floats, breathes, blinks, tilts her
+  head when thinking, moves her mouth while speaking and pauses her
+  animation when hidden or when the screen is off. She is still draggable
+  and snaps to the left or right edge (no drag-to-close target; use double
+  tap → Hide bubble or the notification).
 - **Choose bubble image (.gif / .png)** keeps the picked image local. A still
-  image is cut to a square, downsampled to about 128×128 px and saved in
-  private app storage. An animated `.gif` plays in the bubble (Android 9+)
-  and stops when the bubble is hidden. **Reset to "BD" icon** deletes it.
+  image keeps its whole picture and transparency (no square crop) and is
+  saved in private app storage. An animated `.gif` plays in the bubble
+  (Android 9+) and stops when the bubble is hidden. **Reset to Rem
+  character** deletes it and she returns.
 - **One tap while Rem speaks** stops the voice at once, clears the speech
   pill and returns her to Idle; the card stays closed. One tap while she is
   quiet opens or closes the card.
@@ -187,8 +191,15 @@ API keys over plain HTTP to a public server.
   local memory (your name and a few likes) stays on this phone and is never
   in a provider export.
 - Status label: `Ready` = waiting, `Reading screen…` while the screen is read,
-  `Thinking…` when you send a question (bubble ring turns blue), `Speaking…`
-  while Android TTS plays a reply (ring turns green).
+  `Thinking…` when you send a question, `Speaking…` while Android TTS plays a
+  reply. The small dark pill beside her shows the same text.
+- **Chat stays:** minimize the card during an answer and open it again later;
+  the whole chat is still there. **Stop** returns to `Send` at once.
+- **`open YouTube`** (safe phone actions on) launches the app without asking
+  the model, and the pill shows `Opening YouTube…`.
+- **Typing never jumps:** the card stays at the top and only the reply area
+  shrinks while the keyboard is open, so the input box, `Send`/`Stop` and the
+  chips stay visible.
 
 ### Optional screen reader (`OpenPhoneUse` pattern)
 
