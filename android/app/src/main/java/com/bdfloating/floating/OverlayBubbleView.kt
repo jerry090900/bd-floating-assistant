@@ -157,8 +157,8 @@ class OverlayBubbleView(context: Context) : View(context) {
 
   /**
    * Load the private custom bubble image (animated GIF or still bitmap) or
-   * fall back to the drawn "BD" badge. Old drawables are stopped and
-   * recycled before a reload.
+   * fall back to the drawn "BD" badge. Old drawables are stopped before a
+   * reload so no animation runs in the background.
    */
   fun refreshAvatar() {
     stopAvatarAnimation()
@@ -208,8 +208,8 @@ class OverlayBubbleView(context: Context) : View(context) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
       val animated = drawable as? AnimatedImageDrawable
       if (animated != null) {
+        // Stopping frees the animation work; the GC frees the frames.
         runCatching { animated.stop() }
-        runCatching { animated.recycle() }
         return
       }
     }
