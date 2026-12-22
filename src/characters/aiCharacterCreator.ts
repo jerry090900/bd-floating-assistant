@@ -24,6 +24,7 @@ const STATES: readonly CharacterState[] = [
   'speaking',
   'happy',
   'playful',
+  'surprised',
   'bored',
   'sleeping',
   'error',

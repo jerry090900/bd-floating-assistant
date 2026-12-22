@@ -30,6 +30,7 @@ export interface FloatingAssistantNativeModule {
   sendPlaybackStopped(requestId: string): void;
   sendAskFailed(requestId: string, message: string): void;
   setBubbleState(state: string): void;
+  setCharacter(characterId: string, name: string): void;
   setModelLabel(label: string): void;
   showStatus(message: string, isError: boolean): void;
   clearConversation(): void;
@@ -220,6 +221,11 @@ export const floatingBridge = {
 
   setBubbleState(state: string): void {
     getNative()?.setBubbleState(state);
+  },
+
+  /** Tell the overlay which character to draw ("rem" or "riya"). */
+  setCharacter(characterId: string, name: string): void {
+    getNative()?.setCharacter(characterId, name);
   },
 
   setModelLabel(label: string): void {

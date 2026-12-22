@@ -10,8 +10,15 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * Small menu shown next to the bubble on a double tap:
- * New chat, Speak last reply, Switch provider, Hide bubble, Stop, Settings.
+ * Compact 2-row icon menu shown next to the bubble on a double tap:
+ *
+ * ```
+ * Chat   Mode   Wander   Dance
+ * Nap    Hide   Settings
+ * ```
+ *
+ * Every cell is one big touch target with an emoji icon and a short label, so
+ * the menu stays small and the old tall text list is gone.
  */
 class OverlayQuickMenuView(
   context: Context,
@@ -20,22 +27,22 @@ class OverlayQuickMenuView(
 ) : LinearLayout(context) {
 
   interface Callbacks {
-    fun onQuickNewChat()
-    fun onSpeakLast()
-    fun onStop()
-    fun onSettings()
-    fun onCycleModel()
-    fun onHideBubble()
+    fun onQuickChat()
+    fun onQuickMode()
+    fun onQuickWander()
+    fun onQuickDance()
+    fun onQuickNap()
+    fun onQuickHide()
+    fun onQuickSettings()
     fun onDismiss()
   }
 
   private var palette: FloatingAssistantPalette = palette
-  private val titleView: TextView
   private val actionButtons = ArrayList<Pair<TextView, Int>>()
 
   init {
     orientation = VERTICAL
-    setPadding(dp(10), dp(10), dp(10), dp(10))
+    setPadding(dp(8), dp(8), dp(8), dp(8))
     elevation = dp(12).toFloat()
     setOnTouchListener { _, event ->
       if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
@@ -46,26 +53,37 @@ class OverlayQuickMenuView(
       }
     }
 
-    titleView = TextView(context).apply {
-      text = "Quick actions"
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-      setTypeface(typeface, Typeface.BOLD)
-      setPadding(dp(8), dp(2), dp(8), dp(6))
-    }
+    // Row 1: Chat, Mode, Wander, Dance.
+    val first = iconRow(context, listOf(
+      Cell("Chat", "💬", ROW_PRIMARY) { callbacks.onQuickChat() },
+      Cell("Mode", "🎭", ROW_TEXT) { callbacks.onQuickMode() },
+      Cell("Wander", "🚶", ROW_TEXT) { callbacks.onQuickWander() },
+      Cell("Dance", "💃", ROW_TEXT) { callbacks.onQuickDance() },
+    ))
+    addView(first, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+    // Row 2: Nap, Hide, Settings.
+    val second = iconRow(context, listOf(
+      Cell("Nap", "😴", ROW_TEXT) { callbacks.onQuickNap() },
+      Cell("Hide", "👁", ROW_TEXT) { callbacks.onQuickHide() },
+      Cell("Settings", "⚙", ROW_TEXT) { callbacks.onQuickSettings() },
+    ))
     addView(
-      titleView,
-      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
+      second,
+      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+        topMargin = dp(6)
+      },
     )
 
-    addRow(context, "New chat", ROW_PRIMARY) { callbacks.onQuickNewChat() }
-    addRow(context, "Speak last reply", ROW_PRIMARY) { callbacks.onSpeakLast() }
-    addRow(context, "Switch provider", ROW_TEXT) { callbacks.onCycleModel() }
-    addRow(context, "Hide bubble", ROW_TEXT) { callbacks.onHideBubble() }
-    addRow(context, "Stop", ROW_ERROR) { callbacks.onStop() }
-    addRow(context, "Settings", ROW_TEXT) { callbacks.onSettings() }
-
+    contentDescription = "Quick actions"
     applyPalette(palette)
   }
+
+  private data class Cell(
+    val label: String,
+    val icon: String,
+    val kind: Int,
+    val onClick: () -> Unit,
+  )
 
   private fun dp(value: Int): Int =
     TypedValue.applyDimension(
@@ -82,34 +100,44 @@ class OverlayQuickMenuView(
       setStroke(dp(1), strokeColor)
     }
 
-  private fun addRow(context: Context, label: String, kind: Int, onClick: () -> Unit) {
-    val row = TextView(context).apply {
-      text = label
+  private fun iconRow(context: Context, cells: List<Cell>): LinearLayout {
+    val row = LinearLayout(context).apply {
+      orientation = HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-      setTypeface(typeface, if (kind == ROW_TEXT) Typeface.NORMAL else Typeface.BOLD)
-      setPadding(dp(10), dp(10), dp(10), dp(10))
-      minHeight = dp(44)
+    }
+    cells.forEach { cell ->
+      val button = makeIconCell(context, cell)
+      actionButtons.add(button to cell.kind)
+      row.addView(
+        button,
+        LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) },
+      )
+    }
+    return row
+  }
+
+  private fun makeIconCell(context: Context, cell: Cell): TextView =
+    TextView(context).apply {
+      text = "${cell.icon}\n${cell.label}"
+      contentDescription = cell.label
+      gravity = Gravity.CENTER
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+      setTypeface(typeface, if (cell.kind == ROW_PRIMARY) Typeface.BOLD else Typeface.NORMAL)
+      setLineSpacing(dp(2).toFloat(), 1f)
+      setPadding(dp(6), dp(7), dp(6), dp(7))
+      minHeight = dp(52)
+      minWidth = dp(56)
       isClickable = true
       isFocusable = true
-      setOnClickListener { onClick() }
+      setOnClickListener { cell.onClick.invoke() }
     }
-    actionButtons.add(row to kind)
-    addView(
-      row,
-      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-        topMargin = dp(2)
-      },
-    )
-  }
 
   fun applyPalette(newPalette: FloatingAssistantPalette) {
     palette = newPalette
-    setBackground(rounded(dp(14), palette.surface, palette.border))
-    titleView.setTextColor(palette.textMuted)
-    actionButtons.forEach { (row, kind) ->
-      row.background = rounded(dp(10), palette.surfaceLight, palette.borderLight)
-      row.setTextColor(
+    setBackground(rounded(dp(16), palette.surface, palette.border))
+    actionButtons.forEach { (cell, kind) ->
+      cell.background = rounded(dp(12), palette.surfaceLight, palette.borderLight)
+      cell.setTextColor(
         when (kind) {
           ROW_PRIMARY -> palette.primary
           ROW_ERROR -> palette.error

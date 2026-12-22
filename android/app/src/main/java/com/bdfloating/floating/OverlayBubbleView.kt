@@ -60,7 +60,32 @@ class OverlayBubbleView(context: Context) : View(context) {
       invalidate()
     }
 
-  /** "idle", "thinking", "speaking" or "searching". Drives her pose. */
+  /** "rem" or "riya". The service sets it from the app choice. */
+  var characterId: String = CHARACTER_REM
+    set(value) {
+      val next = if (value.equals(CHARACTER_RIYA, ignoreCase = true)) {
+        CHARACTER_RIYA
+      } else {
+        CHARACTER_REM
+      }
+      if (field != next) {
+        field = next
+        contentDescription = describeCharacter()
+        invalidate()
+      }
+    }
+
+  /** Display name of the character, for accessibility labels. */
+  var characterName: String = "Rem"
+    set(value) {
+      val next = value.trim().ifEmpty { "Rem" }
+      if (field != next) {
+        field = next
+        contentDescription = describeCharacter()
+      }
+    }
+
+  /** "idle", "thinking", "speaking", "searching". Drives her pose. */
   var statusState: String = "idle"
     set(value) {
       val next = when (value) {
@@ -72,6 +97,32 @@ class OverlayBubbleView(context: Context) : View(context) {
         invalidate()
       }
     }
+
+  /** Mood: idle, thinking, speaking, happy, teasing, surprised, sleepy, error. */
+  var mood: String = CharacterMood.IDLE
+    set(value) {
+      val next = CharacterMood.normalize(value)
+      if (field != next) {
+        field = next
+        invalidate()
+      }
+    }
+
+  /** True while a playful poke reaction plays. */
+  fun poke(): Boolean {
+    if (avatarDrawable != null) {
+      return false
+    }
+    pokeUntil = SystemClock.uptimeMillis() + POKE_MS
+    if (animator == null) {
+      updateAnimator()
+    }
+    invalidate()
+    return true
+  }
+
+  private fun describeCharacter(): String =
+    "$characterName, your floating assistant. Tap to open, double tap for actions, hold to talk."
 
   /** Character height in dp: 64 – 120, default 84. Set by the service. */
   var bubbleSizeDp: Int = DEFAULT_SIZE_DP
@@ -115,6 +166,7 @@ class OverlayBubbleView(context: Context) : View(context) {
   private var nextBlinkAt = 0L
   private var blinkUntil = 0L
   private var blinkCount = 0
+  private var pokeUntil = 0L
 
   private val screenReceiver = object : BroadcastReceiver() {
     override fun onReceive(receiverContext: Context?, intent: Intent?) {
@@ -157,8 +209,7 @@ class OverlayBubbleView(context: Context) : View(context) {
     background = null
     elevation = 0f
     refreshAvatar()
-    contentDescription =
-      "Rem, your floating assistant. Tap to open, double tap for actions, hold to talk."
+    contentDescription = describeCharacter()
     // Hardware layer: the character is redrawn from cached display lists.
     setLayerType(View.LAYER_TYPE_HARDWARE, null)
   }
@@ -274,8 +325,9 @@ class OverlayBubbleView(context: Context) : View(context) {
           // Blink twice sometimes, then wait a little longer.
           nextBlinkAt = now + if (blinkCount % 4 == 0) 5200L else 2600L
         }
-        eyeOpen = if (now < blinkUntil) 0f else 1f
-        mouth = if (statusState == "speaking") {
+        // A sleepy character keeps her eyes closed, not blinking.
+        eyeOpen = if (mood == CharacterMood.SLEEPY) 0f else if (now < blinkUntil) 0f else 1f
+        mouth = if (statusState == "speaking" || mood == CharacterMood.SPEAKING) {
           (0.35f + 0.65f * Math.abs(Math.sin((phase * Math.PI * 6).toDouble())).toFloat())
         } else {
           0f
@@ -384,24 +436,52 @@ class OverlayBubbleView(context: Context) : View(context) {
 
     val characterHeight = height.toFloat() * 0.98f
     val characterWidth = characterHeight * 0.72f
-    RemCharacterRenderer.draw(
-      canvas,
-      cx - characterWidth / 2f,
-      cy - characterHeight / 2f,
-      characterWidth,
-      characterHeight,
-      RemCharacterRenderer.Frame(
-        phase = phase,
-        eyeOpen = eyeOpen,
-        mouth = mouth,
-        state = when (statusState) {
-          "speaking" -> "speaking"
-          "thinking", "searching" -> "thinking"
-          else -> "idle"
-        },
-        hop = 0f,
-      ),
+    val pose = when (mood) {
+      CharacterMood.SLEEPY -> "sleeping"
+      CharacterMood.HAPPY -> "happy"
+      CharacterMood.TEASING -> "teasing"
+      CharacterMood.SURPRISED -> "surprised"
+      CharacterMood.ERROR -> "error"
+      CharacterMood.SPEAKING -> "speaking"
+      CharacterMood.THINKING, "searching" -> "thinking"
+      else -> when (statusState) {
+        "speaking" -> "speaking"
+        "thinking", "searching" -> "thinking"
+        else -> "idle"
+      }
+    }
+    // A poke hops once, then she settles again.
+    val pokeHop = if (SystemClock.uptimeMillis() < pokeUntil) {
+      Math.abs(Math.sin((phase * Math.PI * 2).toDouble())).toFloat() * 0.02f
+    } else {
+      0f
+    }
+    val frameData = RemCharacterRenderer.Frame(
+      phase = phase,
+      eyeOpen = eyeOpen,
+      mouth = mouth,
+      state = pose,
+      hop = pokeHop,
     )
+    if (characterId == CHARACTER_RIYA) {
+      RiyaCharacterRenderer.draw(
+        canvas,
+        cx - characterWidth / 2f,
+        cy - characterHeight / 2f,
+        characterWidth,
+        characterHeight,
+        frameData,
+      )
+    } else {
+      RemCharacterRenderer.draw(
+        canvas,
+        cx - characterWidth / 2f,
+        cy - characterHeight / 2f,
+        characterWidth,
+        characterHeight,
+        frameData,
+      )
+    }
     if (pressed) {
       scrimPaint.color = Color.argb(40, 0, 0, 0)
       frame.set(cx - characterWidth / 2f, cy - characterHeight / 2f, cx + characterWidth / 2f, cy + characterHeight / 2f)
@@ -532,6 +612,9 @@ class OverlayBubbleView(context: Context) : View(context) {
     const val MIN_SIZE_DP = 64
     const val MAX_SIZE_DP = 120
     const val DEFAULT_SIZE_DP = 84
+    const val CHARACTER_REM = "rem"
+    const val CHARACTER_RIYA = "riya"
     private const val LOOP_MS = 2600L
+    private const val POKE_MS = 900L
   }
 }

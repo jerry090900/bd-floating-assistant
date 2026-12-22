@@ -144,7 +144,7 @@ describe('custom pack importer', () => {
     const gif = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]);
     const pack = await importCharacterPack(gif, 'My Maid.gif');
     expect(pack.manifest.name).toBe('My Maid');
-    expect(pack.manifest.animations).toHaveLength(8);
+    expect(pack.manifest.animations).toHaveLength(9);
     expect(pack.manifest.expressions[0].asset).toBe('My Maid.gif');
     expect(Object.keys(pack.files)).toEqual(['My Maid.gif']);
   });
@@ -189,7 +189,7 @@ describe('custom pack importer', () => {
     ]);
     const pack = await importCharacterPack(zip, 'happy-pack.zip');
     expect(pack.manifest.name).toBe('happy-pack');
-    expect(pack.manifest.animations).toHaveLength(8);
+    expect(pack.manifest.animations).toHaveLength(9);
   });
 
   test('a ZIP with two images and no manifest is refused', async () => {

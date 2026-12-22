@@ -1,6 +1,7 @@
 /**
- * The 8-state character machine: Idle, Thinking, Speaking, Happy, Playful,
- * Bored, Sleeping and Error. Pure and timer free: the caller passes `now`.
+ * The character machine: Idle, Thinking, Speaking, Happy, Teasing (playful),
+ * Surprised, Bored, Sleepy and Error. Pure and timer free: the caller passes
+ * `now`.
  */
 
 import type { CharacterEvent, CharacterState } from './types';
@@ -32,8 +33,10 @@ export function reduceCharacterState(
     case 'reset':
       return 'idle';
     case 'tap':
-      // A sleeping Rem wakes up. An awake Rem plays.
+      // A sleeping character wakes up. An awake one plays.
       return current === 'sleeping' ? 'idle' : 'playful';
+    case 'surprise':
+      return 'surprised';
     case 'idle-tick':
       return current;
     default:

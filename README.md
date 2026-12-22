@@ -172,27 +172,41 @@ API keys over plain HTTP to a public server.
    profiles are added; existing profiles stay untouched.
 
 ### Bubble and status
-- The floating bubble is a living chibi **Rem** character drawn in code, with
-  no circle, ring or letter badge. She floats, breathes, blinks, tilts her
-  head when thinking, moves her mouth while speaking and pauses her
-  animation when hidden or when the screen is off. She is still draggable
-  and snaps to the left or right edge (no drag-to-close target; use double
-  tap → Hide bubble or the notification).
+- The floating character is **Rem** or **Riya**, drawn in code with no
+  circle, ring or letter badge. Rem is a polite maid with sky-blue hair;
+  Riya is a playful Indian demon girl with red skin, black horns, a red bindi
+  and a heart-tipped tail. Both breathe, blink, tilt the head when thinking,
+  move the mouth while speaking and pause when hidden or when the screen is
+  off.
+- **Free placement:** she stays where you drop her, anywhere on screen. The
+  optional **Wander around** toggle (double tap → Wander) walks her to a new
+  quiet spot every few seconds. There is no drag-to-close target; use double
+  tap → Hide or the notification.
+- **2-row icon menu:** double tap opens `Chat  Mode  Wander  Dance` and
+  `Nap  Hide  Settings`. `Mode` switches Rem and Riya in one tap.
+- **Mood tags:** a reply may start with `[happy]`, `[thinking]`, `[teasing]`,
+  `[surprised]` or `[sleepy]`. The tag changes only the pose and is removed
+  from the card, the copy, the share text and the speech.
 - **Choose bubble image (.gif / .png)** keeps the picked image local. A still
   image keeps its whole picture and transparency (no square crop) and is
   saved in private app storage. An animated `.gif` plays in the bubble
-  (Android 9+) and stops when the bubble is hidden. **Reset to Rem
+  (Android 9+) and stops when the bubble is hidden. **Reset to the built-in
   character** deletes it and she returns.
-- **One tap while Rem speaks** stops the voice at once, clears the speech
+- **One tap while she speaks** stops the voice at once, clears the speech
   pill and returns her to Idle; the card stays closed. One tap while she is
-  quiet opens or closes the card.
-- **Rem:** the app screen shows `Rem · <state>` with a short line and a name
-  field. Rem is a polite assistant in a maid outfit with sky-blue hair. Her
-  local memory (your name and a few likes) stays on this phone and is never
-  in a provider export.
+  quiet is a playful poke, then the card opens or closes.
+- **Character studio** (app screen): pick **Rem** or **Riya**, switch
+  **Safe Mode** / **Adult Mode**, edit the system prompt of each mode, reset
+  it to the built-in text and save a named custom variant. Built-in content
+  stays clean and non-sexual: Adult Mode allows light, tasteful flirting
+  only. Everything is stored on this phone and is never in a provider
+  export.
+- **Riya** keeps her own camera-free look: white saree by default, with the
+  outfit folder `assets/characters/riya/modes/<mode>/outfits/<outfitId>`
+  resolved on the device.
 - Status label: `Ready` = waiting, `Reading screen…` while the screen is read,
   `Thinking…` when you send a question, `Speaking…` while Android TTS plays a
-  reply. The small dark pill beside her shows the same text.
+  reply. The small dark pill sits above her head and shows the same text.
 - **Chat stays:** minimize the card during an answer and open it again later;
   the whole chat is still there. **Stop** returns to `Send` at once.
 - **`open YouTube`** (safe phone actions on) launches the app without asking

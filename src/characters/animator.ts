@@ -62,7 +62,8 @@ function neutralFrame(
 }
 
 /**
- * Idle breathing, gentle sway, a sleeping droop and a speaking pulse.
+ * Idle breathing, gentle sway, a sleepy droop, a surprised hop and a
+ * speaking pulse.
  * All values are small, so the character never looks shaky.
  */
 export const proceduralAnimator: ICharacterAnimator = {
@@ -95,6 +96,13 @@ export const proceduralAnimator: ICharacterAnimator = {
         break;
       case 'happy': {
         scale += Math.abs(Math.sin((TAU * t) / 900)) * 0.015;
+        break;
+      }
+      case 'surprised': {
+        const jump = Math.abs(Math.sin((TAU * t) / 520));
+        translateY = -jump * 3;
+        scale += jump * 0.03;
+        glow = 0.2 + 0.2 * jump;
         break;
       }
       case 'playful': {

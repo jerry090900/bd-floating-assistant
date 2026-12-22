@@ -1,3 +1,4 @@
+import { defaultCharacterState, loadCharacterState } from '../characters';
 import { floatingBridge, isFloatingNativeAvailable } from './bridge';
 import {
   MAX_HISTORY_MESSAGES,
@@ -347,14 +348,23 @@ export function migrateSettingsToProviderState(
 
 /** Load settings, profiles, notes and history from secure storage into the store. */
 export async function hydrateFloatingStore(): Promise<void> {
-  const [settings, notes, history, storedProviders, screenActionsEnabled] =
-    await Promise.all([
-      loadSettings(),
-      loadNotes(),
-      loadHistory(),
-      loadProviderState(),
-      loadScreenActionsEnabled(),
-    ]);
+  const [
+    settings,
+    notes,
+    history,
+    storedProviders,
+    screenActionsEnabled,
+    character,
+  ] = await Promise.all([
+    loadSettings(),
+    loadNotes(),
+    loadHistory(),
+    loadProviderState(),
+    loadScreenActionsEnabled(),
+    loadCharacterState({ read: readValue, write: writeValue }).catch(() =>
+      defaultCharacterState(),
+    ),
+  ]);
   let providerState = storedProviders;
   if (!providerState) {
     providerState = migrateSettingsToProviderState(settings);
@@ -378,6 +388,7 @@ export async function hydrateFloatingStore(): Promise<void> {
     providerState: syncedState,
     notes,
     messages: history,
+    character,
     screenActionsEnabled,
     hydrated: true,
   });

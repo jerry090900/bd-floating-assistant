@@ -352,6 +352,32 @@ class FloatingAssistantModule(
     mainHandler.post { FloatingAssistantService.instance?.setModelLabel(text) }
   }
 
+  /** Draw Rem or Riya in the overlay, and keep the choice after a restart. */
+  @ReactMethod
+  fun setCharacter(characterId: String?, name: String?) {
+    val id = characterId?.trim().orEmpty()
+    val label = name?.trim().orEmpty()
+    val service = FloatingAssistantService.instance
+    if (service != null) {
+      service.applyCharacterFromHost(id, label)
+      return
+    }
+    // The overlay is stopped: remember the choice for the next start.
+    val clean = if (id.equals(OverlayBubbleView.CHARACTER_RIYA, ignoreCase = true)) {
+      OverlayBubbleView.CHARACTER_RIYA
+    } else {
+      OverlayBubbleView.CHARACTER_REM
+    }
+    reactContext
+      .getSharedPreferences(
+        FloatingAssistantService.PREFS_NAME,
+        Context.MODE_PRIVATE,
+      )
+      .edit()
+      .putString(FloatingAssistantService.KEY_CHARACTER, clean)
+      .apply()
+  }
+
   @ReactMethod
   fun showStatus(message: String?, isError: Boolean) {
     val text = message ?: ""

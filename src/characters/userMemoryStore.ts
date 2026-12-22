@@ -28,6 +28,9 @@ export const EMPTY_USER_MEMORY: UserMemory = {
 export const PRIVATE_MEMORY_KEYS = [
   'userMemory',
   'characterMemory',
+  'characterState',
+  'characterVariants',
+  'characterPrompts',
   'memory',
 ] as const;
 

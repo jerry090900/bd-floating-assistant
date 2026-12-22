@@ -28,8 +28,8 @@ const BASE_CONTEXT: AnimatorContext = {
 describe('Rem character pack', () => {
   test('has all 8 states, an outfit and a polite prompt', () => {
     expect(REM_PACK.manifest.name).toBe('Rem');
-    expect(REM_MANIFEST.animations).toHaveLength(8);
-    expect(REM_MANIFEST.expressions).toHaveLength(8);
+    expect(REM_MANIFEST.animations).toHaveLength(9);
+    expect(REM_MANIFEST.expressions).toHaveLength(9);
     expect(REM_MANIFEST.outfits[0].default).toBe(true);
     expect(REM_MANIFEST.systemPrompt).toContain('polite');
     expect(validateCharacterManifest(REM_MANIFEST).ok).toBe(true);
@@ -200,7 +200,7 @@ describe('AI character creator', () => {
     expect(manifest.name).toBe('Mika');
     expect(manifest.accentColor).toBe('#7FC8F8');
     expect(manifest.createdAt).toBe(42);
-    expect(manifest.animations).toHaveLength(8);
+    expect(manifest.animations).toHaveLength(9);
     expect(manifest.outfits).toHaveLength(1);
     expect(manifest.systemPrompt).toContain('Mika');
     expect(validateCharacterManifest(manifest).ok).toBe(true);
@@ -211,8 +211,8 @@ describe('AI character creator', () => {
     expect(JSON.parse(json).name).toBe('Yui');
     const plan = packFilePlan(buildCharacterManifest({ name: 'Yui' }, 7));
     expect(plan[0]).toEqual({ path: 'manifest.json', role: 'manifest' });
-    expect(plan.filter(item => item.role === 'animation')).toHaveLength(8);
-    expect(plan.filter(item => item.role === 'expression')).toHaveLength(8);
+    expect(plan.filter(item => item.role === 'animation')).toHaveLength(9);
+    expect(plan.filter(item => item.role === 'expression')).toHaveLength(9);
   });
 
   test('refuses a nameless character', () => {

@@ -81,6 +81,12 @@ class OverlayAssistantCardView(
   private val confirmRow: LinearLayout
   private val confirmText: TextView
   private val chipButtons = ArrayList<TextView>()
+  /**
+   * Playback row, chips and progress bar. Always VISIBLE: the keyboard may
+   * only resize the reply ScrollView, so these controls never blink.
+   */
+  private val bottomActionBar: LinearLayout
+  private var characterName = "Rem"
 
   private var generating = false
   private var listening = false
@@ -99,12 +105,12 @@ class OverlayAssistantCardView(
       gravity = Gravity.CENTER_VERTICAL
     }
     characterView = TextView(context).apply {
-      text = "Rem"
+      text = characterName
       gravity = Gravity.CENTER
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
       setTypeface(typeface, Typeface.BOLD)
       setTextColor(palette.onPrimary)
-      contentDescription = "Rem"
+      contentDescription = characterName
     }
     header.addView(
       characterView,
@@ -119,7 +125,7 @@ class OverlayAssistantCardView(
       gravity = Gravity.CENTER_VERTICAL
     }
     titleView = TextView(context).apply {
-      text = "Rem"
+      text = characterName
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
       setTypeface(typeface, Typeface.BOLD)
       setTextColor(palette.text)
@@ -262,6 +268,11 @@ class OverlayAssistantCardView(
     )
 
     // Playback row: Play/Pause, m:ss timer, Open App.
+    bottomActionBar = LinearLayout(context).apply {
+      orientation = VERTICAL
+      // Locked: never toggled on a layout or IME pass.
+      visibility = View.VISIBLE
+    }
     val playbackRow = LinearLayout(context).apply {
       orientation = HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
@@ -286,7 +297,7 @@ class OverlayAssistantCardView(
     playbackRow.addView(View(context), LayoutParams(0, 1, 1f))
     openAppButton = makeTextButton("Open App", isPrimary = false) { callbacks.onOpenApp() }
     playbackRow.addView(openAppButton, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-    addView(
+    bottomActionBar.addView(
       playbackRow,
       LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
         topMargin = dp(8)
@@ -329,7 +340,7 @@ class OverlayAssistantCardView(
       chipRow,
       FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT),
     )
-    addView(
+    bottomActionBar.addView(
       chipScroll,
       LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
         topMargin = dp(8)
@@ -342,9 +353,13 @@ class OverlayAssistantCardView(
       isIndeterminate = false
       minimumHeight = dp(4)
     }
-    addView(
+    bottomActionBar.addView(
       progressBar,
       LayoutParams(LayoutParams.MATCH_PARENT, dp(4)).apply { topMargin = dp(8) },
+    )
+    addView(
+      bottomActionBar,
+      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
     )
 
     updateCharacterBadge()
@@ -619,6 +634,21 @@ class OverlayAssistantCardView(
     modelButton.contentDescription = "Switch model. Current: $clean"
   }
 
+  /** Name of the active character: "Rem" or "Riya". */
+  fun setCharacterName(name: String) {
+    val clean = name.trim().ifEmpty { "Rem" }
+    if (clean == characterName) {
+      return
+    }
+    characterName = clean
+    // The round badge is 48 dp: shorten the type for a longer name.
+    characterView.setTextSize(
+      TypedValue.COMPLEX_UNIT_SP,
+      if (clean.length <= 3) 15f else 11f,
+    )
+    updateCharacterBadge()
+  }
+
   /** Show the status label: Ready, Reading screen…, Thinking… or Speaking…. */
   fun setCharacterState(state: String?) {
     val next = FloatingAssistantAvatar.normalizeState(state)
@@ -647,7 +677,9 @@ class OverlayAssistantCardView(
 
   private fun updateCharacterBadge() {
     characterView.contentDescription =
-      "Rem, ${FloatingAssistantAvatar.stateLabel(characterState)}"
+      "$characterName, ${FloatingAssistantAvatar.stateLabel(characterState)}"
+    titleView.text = characterName
+    characterView.text = characterName
   }
 
   /** Show the confirmation prompt before a sensitive screen action runs. */

@@ -21,6 +21,7 @@ export const CHARACTER_STATES = [
   'speaking',
   'happy',
   'playful',
+  'surprised',
   'bored',
   'sleeping',
   'error',
@@ -33,11 +34,22 @@ export const CHARACTER_STATE_LABELS: Record<CharacterState, string> = {
   thinking: 'Thinking',
   speaking: 'Speaking',
   happy: 'Happy',
-  playful: 'Playful',
+  playful: 'Teasing',
+  surprised: 'Surprised',
   bored: 'Bored',
-  sleeping: 'Sleeping',
+  sleeping: 'Sleepy',
   error: 'Error',
 };
+
+/** Each character has one conscience mode. `safe` is the default. */
+export type CharacterMode = 'safe' | 'adult';
+
+export const CHARACTER_MODES: readonly CharacterMode[] = ['safe', 'adult'];
+export const DEFAULT_CHARACTER_MODE: CharacterMode = 'safe';
+
+export function isCharacterMode(value: unknown): value is CharacterMode {
+  return value === 'safe' || value === 'adult';
+}
 
 /** Real assistant activity, reduced to what the character needs. */
 export type CharacterEvent =
@@ -49,6 +61,7 @@ export type CharacterEvent =
   | 'action-done'
   | 'error'
   | 'tap'
+  | 'surprise'
   | 'stop'
   | 'reset'
   | 'idle-tick';
@@ -75,6 +88,17 @@ export interface CharacterAnimationClip {
   asset: string;
   loop: boolean;
   durationMs?: number;
+}
+
+export interface CharacterModeConfig {
+  /** The built-in, editable system prompt for this mode. */
+  systemPrompt: string;
+  /** Outfits for this mode, under `assets/characters/<id>/modes/<mode>/outfits/`. */
+  outfits: CharacterOutfit[];
+  /** Outfit id used when nothing is picked. */
+  defaultOutfitId: string;
+  /** Optional per-state expression override for this mode. */
+  expressions?: Partial<Record<CharacterState, string>>;
 }
 
 export interface CharacterManifest {
@@ -140,6 +164,45 @@ export function isCharacterState(value: unknown): value is CharacterState {
     typeof value === 'string' &&
     (CHARACTER_STATES as readonly string[]).includes(value)
   );
+}
+
+/**
+ * Folder for one mode's character assets. Images are never bundled in the
+ * repository: the app reads them from the private on-device folder.
+ *
+ * `assets/characters/<id>/modes/<mode>/outfits/<outfitId>.png`
+ */
+export function characterModeFolder(
+  characterId: string,
+  mode: CharacterMode,
+): string {
+  return `assets/characters/${toCharacterId(characterId)}/modes/${mode}`;
+}
+
+export function outfitAssetPath(
+  characterId: string,
+  mode: CharacterMode,
+  outfitId: string,
+): string {
+  return `${characterModeFolder(characterId, mode)}/outfits/${toCharacterId(
+    outfitId,
+  )}.png`;
+}
+
+export function expressionAssetPath(
+  characterId: string,
+  mode: CharacterMode,
+  state: CharacterState,
+): string {
+  return `${characterModeFolder(characterId, mode)}/expressions/${state}.gif`;
+}
+
+export function animationAssetPath(
+  characterId: string,
+  mode: CharacterMode,
+  state: CharacterState,
+): string {
+  return `${characterModeFolder(characterId, mode)}/animations/${state}.gif`;
 }
 
 /** Lowercase slug: letters, numbers and single dashes. */

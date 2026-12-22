@@ -10,6 +10,7 @@ import {
 import { floatingBridge, isFloatingNativeAvailable } from './bridge';
 import { FloatingApiError, friendlyErrorMessage } from './errors';
 import { ModelPickerModal } from './ModelPickerModal';
+import { CharacterStudio } from './CharacterStudio';
 import { RemStatusCard } from './RemStatus';
 import { mergePickerModels } from './modelFilter';
 import {
@@ -664,7 +665,7 @@ export function ProviderPanel({
       await floatingBridge.resetBubbleImage();
       await refreshNativeStatus();
       setPersonaError(false);
-      setPersonaMessage('Reset to Rem character.');
+      setPersonaMessage('Reset to the built-in character.');
     } finally {
       setAvatarBusy(false);
     }
@@ -1955,7 +1956,7 @@ export function ProviderPanel({
           <Text style={[styles.caption, { color: colors.textMuted }]}>
             {nativeStatus.customBubbleImage
               ? 'Custom image on this phone. It shows uncropped, with a GIF playing when it has one.'
-              : 'Built-in Rem character. Pick a .gif or .png to show your own image instead.'}
+              : 'Built-in character (Rem or Riya). Pick a .gif or .png to show your own image instead.'}
           </Text>
         </View>
       </View>
@@ -1971,7 +1972,7 @@ export function ProviderPanel({
         />
         <SmallButton
           testID="reset-bubble-image-button"
-          label="Reset to Rem character"
+          label="Reset to built-in character"
           onPress={() => {
             handleResetAvatar().catch(() => undefined);
           }}
@@ -1979,6 +1980,7 @@ export function ProviderPanel({
           disabled={avatarBusy || !nativeStatus.customBubbleImage}
         />
       </View>
+      <CharacterStudio colors={colors} />
       <RemStatusCard colors={colors} />
 
       <View style={styles.inlineRow}>
