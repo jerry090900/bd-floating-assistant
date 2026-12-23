@@ -172,13 +172,22 @@ API keys over plain HTTP to a public server.
    profiles are added; existing profiles stay untouched.
 
 ### Bubble and status
-- **Clean floating bubble:** one crisp circle in the theme surface colour
-  with a slim primary ring. A dot means Ready, a turning arc means Thinking
-  or Reading, and three small bars mean Speaking. No drawn character, no
-  artwork, no mood tags.
+- **Three overlay styles:** pick one in the app screen and it changes at once:
+  1. **Bubble** — one crisp circle in the theme surface colour with a slim
+     primary ring. A dot means Ready, a turning arc means Thinking or Reading,
+     and three small bars mean Speaking.
+  2. **Right edge handle** — a slim, translucent pill flush with the right
+     edge. Tap it or swipe inward to open the card. Hold to talk. It has its
+     own **Edge handle size** (72–220 dp) and **Edge idle opacity**
+     (20–100 %).
+  3. **Character assistant** — your own `.png` or animated `.gif` sprite,
+     shown uncropped. The GIF stops when the bubble is hidden or stopped.
 - **Size and opacity:** 44, 52, 60, 68 or 76 dp, and 40, 60, 80 or 100 %
-  opacity, saved on this phone. Double tap keeps the bubble close to the
-  nearest left or right edge, so it is always easy to find.
+  opacity, saved on this phone. Drag keeps the overlay close to the nearest
+  left or right edge, so it is always easy to find.
+- **Landscape cutout:** in a fullscreen landscape video the camera cutout is
+  read from the window insets, so the bubble and the edge handle snap and
+  auto-tuck cleanly on both the left and the right edge.
 - **Auto-tuck in fullscreen:** when an app hides the status bar (a fullscreen
   video or a game), the bubble tucks small at the edge at 35 % opacity. It
   returns to your size and opacity when you leave fullscreen.
@@ -200,6 +209,13 @@ API keys over plain HTTP to a public server.
   the whole chat is still there. **Stop** returns to `Send` at once.
 - **`open youtube app`, `launch Chrome`**: typed or spoken, these launch the
   app without asking the model, and the pill shows `Opening YouTube…`.
+- **Icon-only card:** every card action is a small drawn icon, not a wide
+  text label, so nothing is clipped on a narrow screen: Send/Stop,
+  Play/Pause, Open, Summarize, Reply, Translate, Explain, Read screen, Copy,
+  Share, Paste, Web, New, Mic and Pin. Every icon has a TalkBack description.
+- **Model name in the header:** the active model shows under `BD Assistant`.
+  Tap it to see every model of every saved provider in one list, plus local
+  `.gguf` models when BD-ai provides them. Tap a model to switch.
 - **Typing never jumps:** the card is focusable from the first frame, so no
   window flag changes while Gboard opens. Only the reply area resizes, once
   the keyboard animation ends, so the input box, `Send`/`Stop` and the chips
@@ -221,6 +237,19 @@ API keys over plain HTTP to a public server.
   read the screen with the optional screen reader and ask the active model.
 - **Pin note:** one tap saves the last reply as a local note, with no provider
   export. Notes are stored on this phone and can be copied in the app.
+- **Spelling is forgiven:** `opn yotube`, `tmer`, `alrm`, `remider` and
+  `serch` still work. Short words need a near-exact match, so a real question
+  still goes to the model. `set a reminder for 2 minutes` sets a timer named
+  `Reminder`.
+- **Multi-step phone control:** with safe phone actions on, try
+  `Open YouTube and search for lo-fi beats` or `Open youtube app and start a
+  video`. The assistant looks at the screen before every step, taps with the
+  app's own click action first, types the words, and waits about 0.6 seconds
+  between steps (max 6 steps). The pill shows each step and `Stop` cancels at
+  once. Sending, paying, deleting or acting in a message app waits for one
+  confirmation tap.
+- **Accessibility is off?** A one-tap prompt shows the exact path: App info →
+  ⋮ → Allow restricted settings → Accessibility → BD Floating Assistant.
 
 ### Optional screen reader (`OpenPhoneUse` pattern)
 

@@ -112,7 +112,61 @@ object FloatingAppIndex {
         best = entry
       }
     }
+    if (best != null) {
+      return best.packageName
+    }
+    // Last try: one small typo, so "yotube" still opens YouTube.
+    // Same rules as src/floating/fuzzy.ts (3-6 letters -> 1 edit, 7+ -> 2).
+    val limit = when {
+      clean.length >= 7 -> 2
+      clean.length >= 3 -> 1
+      else -> 0
+    }
+    if (limit <= 0) {
+      return null
+    }
+    for (entry in entries) {
+      if (entry.label.isEmpty() || entry.label[0].lowercaseChar() != clean[0].lowercaseChar()) {
+        continue
+      }
+      if (distance(clean.lowercase(), entry.label.lowercase()) > limit) {
+        continue
+      }
+      if (best == null || entry.label.length < best.label.length) {
+        best = entry
+      }
+    }
     return best?.packageName
+  }
+
+  /** Levenshtein distance for the app-name typo fallback. */
+  private fun distance(a: String, b: String): Int {
+    if (a == b) {
+      return 0
+    }
+    if (a.isEmpty() || b.isEmpty()) {
+      return maxOf(a.length, b.length)
+    }
+    if (kotlin.math.abs(a.length - b.length) > 3) {
+      return 4
+    }
+    var previous = IntArray(b.length + 1) { it }
+    var current = IntArray(b.length + 1)
+    for (i in 1..a.length) {
+      current[0] = i
+      for (j in 1..b.length) {
+        val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+        current[j] = minOf(
+          previous[j] + 1,
+          current[j - 1] + 1,
+          previous[j - 1] + cost,
+        )
+      }
+      val swap = previous
+      previous = current
+      current = swap
+    }
+    return previous[b.length]
   }
 
   fun labelFor(packageName: String?): String? {

@@ -4,11 +4,27 @@ import {
   floatingBridge,
   isFloatingNativeAvailable,
   type FloatingAskEvent,
+  type FloatingListModelsEvent,
   type FloatingOpenAppEvent,
+  type FloatingPickModelEvent,
   type FloatingRememberEvent,
   type FloatingSpeakEvent,
   type FloatingVoiceErrorEvent,
 } from './bridge';
+import {
+  findModelEntry,
+  listAllModels,
+  modelListJson,
+  normalizeLocalGgufModels,
+  selectModelTarget,
+  type AllModelEntry,
+} from './allModels';
+import {
+  agentPlanJson,
+  agentPlanReply,
+  buildPhonePlan,
+  type PhonePlan,
+} from './phoneAgent';
 import { composeSystemPrompt } from './apiClient';
 import { mathReply, parseDailyIntent, type DailyIntent } from './dailyActions';
 import { friendlyErrorMessage, isAbortError } from './errors';
@@ -115,12 +131,38 @@ function makeId(prefix: string): string {
  * a timer, an alarm, a reminder, a YouTube search, directions or a message
  * draft. Returns null for normal chat.
  */
-export function resolveLocalAnswer(
-  prompt: string,
-): { reply: string; intent?: DailyIntent } | null {
+/**
+ * BD-AI MERGE HOOK — local `.gguf` models.
+ *
+ * BD-ai returns its downloaded models here, for example
+ * `[{ id: 'qwen3-4b', name: 'Qwen3 4B', path: '/data/.../qwen3-4b.gguf' }]`.
+ * They then appear in the floating card picker beside every remote model.
+ * This standalone app has no on-device runner, so the list is empty.
+ */
+export function getLocalGgufModels(): unknown[] {
+  return [];
+}
+
+export interface LocalAnswer {
+  reply: string;
+  intent?: DailyIntent;
+  /** A bounded multi-step phone plan, run by the overlay. */
+  plan?: PhonePlan;
+}
+
+/**
+ * Answer a whole local command before any network call: a math expression,
+ * a timer, an alarm, a reminder, a YouTube search, directions, a message
+ * draft or a compound phone plan. Returns null for normal chat.
+ */
+export function resolveLocalAnswer(prompt: string): LocalAnswer | null {
   const intent = parseDailyIntent(prompt);
   if (intent) {
     return { reply: intent.reply, intent };
+  }
+  const plan = buildPhonePlan(prompt);
+  if (plan) {
+    return { reply: agentPlanReply(plan), plan };
   }
   const result = evaluateMath(prompt);
   if (result) {
@@ -307,10 +349,17 @@ export function connectFloatingHost(
               JSON.stringify(local.intent.args),
             );
           }
+          if (local.plan && isFloatingNativeAvailable()) {
+            floatingBridge.performPhonePlan(agentPlanJson(local.plan));
+          }
           store.getState().completeAsk(local.reply);
           setBubbleState('idle');
           store.getState().setStatusMessage(
-            local.intent ? 'Done on this phone.' : 'Answered on this phone.',
+            local.intent
+              ? 'Done on this phone.'
+              : local.plan
+                ? 'Phone actions running. Tap Stop to cancel.'
+                : 'Answered on this phone.',
           );
           persistHistory(store.getState().messages).catch(() => undefined);
           if (isFloatingNativeAvailable()) {
@@ -743,6 +792,79 @@ export function connectFloatingHost(
           floatingBridge.showStatus(`Switched: ${target.label}`, false);
         }
         store.getState().setStatusMessage(`Switched: ${target.label}`);
+      },
+    ),
+  );
+
+  // The card header asked for every model: all providers plus `.gguf`.
+  subscriptions.push(
+    addFloatingEventListener<FloatingListModelsEvent>(
+      FLOATING_EVENTS.listModels,
+      event => {
+        const requestId = event?.requestId ?? '';
+        const state = store.getState();
+        const entries = listAllModels(
+          state.providerState.profiles,
+          normalizeLocalGgufModels(getLocalGgufModels()),
+        );
+        if (isFloatingNativeAvailable()) {
+          floatingBridge.showModelChooser(requestId, modelListJson(entries));
+        }
+      },
+    ),
+  );
+
+  // One model tapped in the card list.
+  subscriptions.push(
+    addFloatingEventListener<FloatingPickModelEvent>(
+      FLOATING_EVENTS.pickModel,
+      event => {
+        const state = store.getState();
+        const entries: AllModelEntry[] = listAllModels(
+          state.providerState.profiles,
+          normalizeLocalGgufModels(getLocalGgufModels()),
+        );
+        const entry = findModelEntry(entries, event?.id ?? '');
+        if (!entry) {
+          showStatus('That model is no longer saved.', true);
+          return;
+        }
+        if (entry.source === 'local') {
+          showStatus('Local .gguf models run inside BD-ai.', false);
+          return;
+        }
+        const target = selectModelTarget(entries, entry.id);
+        if (!target) {
+          return;
+        }
+        let nextState = rememberRecentModel(
+          state.providerState,
+          target.profileId,
+          target.model,
+        );
+        nextState = updateProfile(nextState, target.profileId, {
+          model: target.model,
+        });
+        nextState = setActiveProfile(nextState, target.profileId);
+        const profile = nextState.profiles.find(
+          item => item.id === nextState.activeProfileId,
+        );
+        if (!profile) {
+          return;
+        }
+        const updatedSettings = normalizeSettings({
+          ...profileToSettings(profile, state.settings),
+          timeoutMs: profile.timeoutMs || DEFAULT_TIMEOUT_MS,
+        });
+        store.getState().setProviderState(nextState);
+        store.getState().setSettings(updatedSettings);
+        persistProviderState(nextState).catch(() => undefined);
+        persistSettings(updatedSettings).catch(() => undefined);
+        if (isFloatingNativeAvailable()) {
+          floatingBridge.setModelLabel(entry.label);
+          floatingBridge.showStatus(`Switched: ${entry.label}`, false);
+        }
+        store.getState().setStatusMessage(`Switched: ${entry.label}`);
       },
     ),
   );

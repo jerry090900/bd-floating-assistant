@@ -720,6 +720,62 @@ class FloatingAssistantModule(
     }
   }
 
+  /**
+   * Switch between `bubble`, `edge_handle` and `character` at once, with the
+   * matching size and opacity. Same limits as `src/floating/overlayStyle.ts`.
+   */
+  @ReactMethod
+  fun setOverlayStyle(
+    mode: String?,
+    sizeDp: Double,
+    opacity: Double,
+    edgeHeightDp: Double,
+    edgeOpacity: Double,
+  ) {
+    val safeSize =
+      if (sizeDp.isFinite()) sizeDp.toInt() else OverlayBubbleView.DEFAULT_SIZE_DP
+    val safeOpacity = if (opacity.isFinite()) opacity.toFloat() else 1f
+    val safeEdgeHeight = if (edgeHeightDp.isFinite()) {
+      edgeHeightDp.toInt()
+    } else {
+      OverlayBubbleView.EDGE_HANDLE_HEIGHT_DP
+    }
+    val safeEdgeOpacity = if (edgeOpacity.isFinite()) edgeOpacity.toFloat() else 0.6f
+    mainHandler.post {
+      FloatingAssistantService.instance?.applyOverlayStyle(
+        mode,
+        safeSize,
+        safeOpacity,
+        safeEdgeHeight,
+        safeEdgeOpacity,
+      )
+    }
+  }
+
+  /** Run the bounded multi-step phone plan built in `phoneAgent.ts`. */
+  @ReactMethod
+  fun performPhonePlan(stepsJson: String?) {
+    val clean = stepsJson?.trim().orEmpty()
+    if (clean.isEmpty()) {
+      return
+    }
+    mainHandler.post {
+      FloatingAssistantService.instance?.performPhonePlanFromHost(clean)
+    }
+  }
+
+  /** Fill the card model list with remote and local `.gguf` models. */
+  @ReactMethod
+  fun showModelChooser(requestId: String?, modelsJson: String?) {
+    val cleanId = requestId?.trim().orEmpty()
+    mainHandler.post {
+      FloatingAssistantService.instance?.showModelChooserFromHost(
+        cleanId,
+        modelsJson ?: "[]",
+      )
+    }
+  }
+
   /** Read the last share-sheet text once. */
   @ReactMethod
   fun consumeSharedText(promise: Promise) {

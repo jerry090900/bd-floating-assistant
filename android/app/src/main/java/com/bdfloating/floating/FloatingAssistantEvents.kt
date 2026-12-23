@@ -14,6 +14,10 @@ internal object FloatingAssistantEvents {
   const val CYCLE_MODEL = "FloatingAssistantCycleModel"
   const val REMEMBER = "FloatingAssistantRemember"
   const val TOGGLE_WEB_SEARCH = "FloatingAssistantToggleWebSearch"
+  /** The card header asked for the full model list (remote + `.gguf`). */
+  const val LIST_MODELS = "FloatingAssistantListModels"
+  /** One model was tapped in the card list. */
+  const val PICK_MODEL = "FloatingAssistantPickModel"
 
   // Network client -> JS transport
   const val STREAM_CHUNK = "FloatingAssistantStreamChunk"

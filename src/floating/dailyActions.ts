@@ -9,6 +9,8 @@
  * target app.
  */
 
+import { canonicalizeKeywords } from './fuzzy';
+
 export type DailyIntentKind =
   | 'timer'
   | 'alarm'
@@ -24,6 +26,26 @@ export interface DailyIntent {
   /** Short text shown in the card, or spoken when the card is closed. */
   reply: string;
 }
+
+/** Command words, so "tmer", "alrm", "remider" and "serch" still work. */
+export const DAILY_KEYWORDS: readonly string[] = [
+  'set',
+  'start',
+  'put',
+  'timer',
+  'alarm',
+  'remind',
+  'reminder',
+  'search',
+  'directions',
+  'navigate',
+  'youtube',
+  'wake',
+  'play',
+  'email',
+  'message',
+  'compose',
+];
 
 function cleanText(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
@@ -104,9 +126,29 @@ function clockLabel(hour: number, minute: number): string {
  * answers real questions.
  */
 export function parseDailyIntent(text: string): DailyIntent | null {
-  const clean = cleanText(typeof text === 'string' ? text : '');
+  // Spell tolerance first: "tmer" -> "timer", "serch" -> "search".
+  const clean = canonicalizeKeywords(
+    cleanText(typeof text === 'string' ? text : ''),
+    DAILY_KEYWORDS,
+  );
   if (!clean || clean.length > 160) {
     return null;
+  }
+
+  // A short reminder is a countdown timer with the label "Reminder".
+  const reminderTimer = new RegExp(
+    `^(?:please\\s+)?(?:set|start|put)(?:\\s+a|\\s+an)?\\s+reminder\\s+for\\s+(\\d{1,3})\\s*${UNIT}$`,
+    'i',
+  ).exec(clean);
+  if (reminderTimer) {
+    const timer = timerIntent(reminderTimer[1], reminderTimer[2]);
+    if (timer) {
+      return {
+        kind: 'timer',
+        args: { ...timer.args, message: 'Reminder' },
+        reply: timer.reply.replace(/^Timer set for/, 'Reminder set for'),
+      };
+    }
   }
 
   // Timers: "set a 5 minute timer", "set timer for 5 minutes",
@@ -144,8 +186,9 @@ export function parseDailyIntent(text: string): DailyIntent | null {
     }
   }
 
-  // Reminders: "remind me to call mom", "remind me to pay the bill at 6 pm".
-  const reminder = /^(?:please\s+)?remind\s+me\s+(?:to\s+)?(.+)$/i.exec(clean);
+  // Reminders: "remind me to call mom", "reminder me to pay the bill at 6 pm".
+  const reminder =
+    /^(?:please\s+)?remind(?:er)?\s+me\s+(?:to\s+)?(.+)$/i.exec(clean);
   if (reminder) {
     const body = cleanText(reminder[1]);
     if (!body) {

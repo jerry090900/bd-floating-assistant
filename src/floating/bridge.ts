@@ -59,6 +59,15 @@ export interface FloatingAssistantNativeModule {
   setWebSearchEnabled(enabled: boolean): void;
   setWebSearchMode(mode: string): void;
   setBubbleAppearance(sizeDp: number, opacity: number): void;
+  setOverlayStyle(
+    mode: string,
+    sizeDp: number,
+    opacity: number,
+    edgeHeightDp: number,
+    edgeOpacity: number,
+  ): void;
+  performPhonePlan(stepsJson: string): void;
+  showModelChooser(requestId: string, modelsJson: string): void;
   prefillPrompt(prompt: string): void;
   getMemoryInfo(): Promise<MemoryInfo>;
   consumeSharedText(): Promise<string | null>;
@@ -88,6 +97,10 @@ export const FLOATING_EVENTS = {
   voiceState: 'FloatingAssistantVoiceState',
   voiceResult: 'FloatingAssistantVoiceResult',
   voiceError: 'FloatingAssistantVoiceError',
+  /** The card header asked for every model (remote + `.gguf`). */
+  listModels: 'FloatingAssistantListModels',
+  /** The user tapped one model in the card list. */
+  pickModel: 'FloatingAssistantPickModel',
 } as const;
 
 export interface FloatingAskEvent {
@@ -115,6 +128,15 @@ export interface FloatingRememberEvent {
 export interface FloatingVoiceErrorEvent {
   requestId?: string;
   message?: string;
+}
+
+export interface FloatingListModelsEvent {
+  requestId: string;
+}
+
+export interface FloatingPickModelEvent {
+  /** `providerId::modelId`, as sent in the model list JSON. */
+  id: string;
 }
 
 const FALLBACK_STATUS: FloatingOverlayStatus = {
@@ -399,6 +421,36 @@ export const floatingBridge = {
   /** Apply the Pet bubble size (dp) and opacity (0.4 - 1) right away. */
   setBubbleAppearance(sizeDp: number, opacity: number): void {
     getNative()?.setBubbleAppearance(sizeDp, opacity);
+  },
+
+  /**
+   * Show the overlay as a bubble, a right edge handle or the user's sprite,
+   * with the matching size and opacity.
+   */
+  setOverlayStyle(
+    mode: string,
+    sizeDp: number,
+    opacity: number,
+    edgeHeightDp: number,
+    edgeOpacity: number,
+  ): void {
+    getNative()?.setOverlayStyle(
+      mode,
+      sizeDp,
+      opacity,
+      edgeHeightDp,
+      edgeOpacity,
+    );
+  },
+
+  /** Run a bounded multi-step phone plan in the overlay. */
+  performPhonePlan(stepsJson: string): void {
+    getNative()?.performPhonePlan(stepsJson);
+  },
+
+  /** Fill the card model sheet with remote and local `.gguf` models. */
+  showModelChooser(requestId: string, modelsJson: string): void {
+    getNative()?.showModelChooser(requestId, modelsJson);
   },
 
   /** Open the floating card with the text typed in, without sending it. */

@@ -95,6 +95,12 @@ class FloatingAssistantService :
     /** Tucked bubble: quiet, small and half transparent over a video. */
     private const val TUCK_ALPHA = 0.35f
     private const val TUCK_SIZE_DP = OverlayBubbleView.MIN_SIZE_DP
+    /** Tucked edge handle keeps a slim grip in a fullscreen video. */
+    private const val TUCK_EDGE_HEIGHT_DP = OverlayBubbleView.EDGE_HANDLE_HEIGHT_MIN_DP
+    /** Wait between two agent steps: Look -> Act -> Wait -> Verify. */
+    private const val AGENT_STEP_WAIT_MS = 600L
+    /** How long the card waits for the host model list before a fallback. */
+    private const val MODEL_LIST_TIMEOUT_MS = 1500L
     private const val REQUEST_OPEN_APP = 71
     /** Leftover mood tags from older saved replies are never shown. */
     private val TAG_PATTERN = Regex(
@@ -110,8 +116,12 @@ class FloatingAssistantService :
     const val KEY_SCREEN_ACTIONS = "screen_actions_enabled"
     const val KEY_WEB_SEARCH = "web_search_enabled"
     const val KEY_WEB_SEARCH_MODE = "web_search_mode"
+    private const val REQUEST_ACCESSIBILITY_SETTINGS = "__accessibility__"
     const val KEY_BUBBLE_SIZE = "bubble_size_dp"
     const val KEY_BUBBLE_OPACITY = "bubble_opacity"
+    const val KEY_OVERLAY_MODE = "overlay_mode"
+    const val KEY_EDGE_HEIGHT = "edge_height_dp"
+    const val KEY_EDGE_OPACITY = "edge_opacity"
     /** Last finished chat pairs, so collapsing or a restart keeps the chat. */
     const val KEY_TRANSCRIPT = "chat_transcript"
     private const val MAX_TRANSCRIPT_EXCHANGES = 20
@@ -129,6 +139,10 @@ class FloatingAssistantService :
     val height: Int,
     val topInset: Int,
     val bottomInset: Int,
+    /** Landscape camera cutout on the left edge, in px. */
+    val leftInset: Int = 0,
+    /** Landscape camera cutout on the right edge, in px. */
+    val rightInset: Int = 0,
   )
 
   private data class Exchange(val prompt: String, val reply: String)
@@ -153,6 +167,10 @@ class FloatingAssistantService :
   private var foregroundStarted = false
   private var bubbleSizeDp = OverlayBubbleView.DEFAULT_SIZE_DP
   private var bubbleOpacity = 1f
+  /** `bubble`, `edge_handle` or `character` (src/floating/overlayStyle.ts). */
+  private var overlayMode = OverlayBubbleView.MODE_BUBBLE
+  private var edgeHeightDp = OverlayBubbleView.EDGE_HANDLE_HEIGHT_DP
+  private var edgeOpacity = 0.6f
   private var bubbleDragging = false
   /** True while the bubble is tucked small and quiet over a fullscreen app. */
   private var fullscreenTucked = false
@@ -540,10 +558,19 @@ class FloatingAssistantService :
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
       val metrics = windowManager.currentWindowMetrics
       val bounds = metrics.bounds
-      val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+      // System bars and the camera cutout: in landscape the cutout sits on
+      // the left or right edge, so both sides need their own inset.
+      val insets = metrics.windowInsets.getInsets(
         WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
       )
-      return ScreenBounds(bounds.width(), bounds.height(), insets.top, insets.bottom)
+      return ScreenBounds(
+        bounds.width(),
+        bounds.height(),
+        insets.top,
+        insets.bottom,
+        insets.left,
+        insets.right,
+      )
     }
     val metrics = DisplayMetrics()
     @Suppress("DEPRECATION")
@@ -578,25 +605,32 @@ class FloatingAssistantService :
       this.palette = this@FloatingAssistantService.palette
       listener = this@FloatingAssistantService
     }
+    bubble.overlayMode = overlayMode
     bubble.bubbleSizeDp = if (fullscreenTucked) TUCK_SIZE_DP else bubbleSizeDp
-    bubble.alpha = if (fullscreenTucked) TUCK_ALPHA else bubbleOpacity
-    val size = bubble.bubbleSizePx
+    bubble.edgeHandleHeightDp = if (fullscreenTucked && overlayMode == OverlayBubbleView.MODE_EDGE_HANDLE) {
+      TUCK_EDGE_HEIGHT_DP
+    } else {
+      edgeHeightDp
+    }
+    bubble.alpha = if (fullscreenTucked) tuckAlpha() else windowAlpha()
+    val width = bubble.windowWidthPx
+    val height = bubble.windowHeightPx
     val params = WindowManager.LayoutParams(
-      size,
-      size,
+      width,
+      height,
       WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
       WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
         WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
       PixelFormat.TRANSLUCENT,
     ).apply {
       gravity = Gravity.TOP or Gravity.START
-      x = (bounds.width - size).coerceAtLeast(0)
+      x = (bounds.width - width - bounds.rightInset).coerceAtLeast(0)
       y = FloatingAssistantGeometry.clampY(
         (bounds.height * 0.36f).roundToInt(),
         bounds.topInset,
         bounds.bottomInset,
         bounds.height,
-        size,
+        height,
       )
     }
     return try {
@@ -627,7 +661,28 @@ class FloatingAssistantService :
       .getInt(KEY_BUBBLE_SIZE, OverlayBubbleView.DEFAULT_SIZE_DP)
       .coerceIn(OverlayBubbleView.MIN_SIZE_DP, OverlayBubbleView.MAX_SIZE_DP)
     bubbleOpacity = prefs.getFloat(KEY_BUBBLE_OPACITY, 1f).coerceIn(0.4f, 1f)
+    overlayMode = normalizeOverlayMode(prefs.getString(KEY_OVERLAY_MODE, null))
+    edgeHeightDp = prefs
+      .getInt(KEY_EDGE_HEIGHT, OverlayBubbleView.EDGE_HANDLE_HEIGHT_DP)
+      .coerceIn(
+        OverlayBubbleView.EDGE_HANDLE_HEIGHT_MIN_DP,
+        OverlayBubbleView.EDGE_HANDLE_HEIGHT_MAX_DP,
+      )
+    edgeOpacity = prefs.getFloat(KEY_EDGE_OPACITY, 0.6f).coerceIn(0.2f, 1f)
   }
+
+  private fun normalizeOverlayMode(mode: String?): String = when (mode?.lowercase()?.trim()) {
+    OverlayBubbleView.MODE_EDGE_HANDLE -> OverlayBubbleView.MODE_EDGE_HANDLE
+    OverlayBubbleView.MODE_CHARACTER -> OverlayBubbleView.MODE_CHARACTER
+    else -> OverlayBubbleView.MODE_BUBBLE
+  }
+
+  /** Idle opacity of the current style. */
+  private fun windowAlpha(): Float =
+    if (overlayMode == OverlayBubbleView.MODE_EDGE_HANDLE) edgeOpacity else bubbleOpacity
+
+  /** Quiet opacity over a fullscreen video. */
+  private fun tuckAlpha(): Float = minOf(windowAlpha(), TUCK_ALPHA)
 
   /**
    * Apply size (44-76 dp) and opacity (0.4-1) from the app screen at once.
@@ -645,32 +700,85 @@ class FloatingAssistantService :
         .putInt(KEY_BUBBLE_SIZE, bubbleSizeDp)
         .putFloat(KEY_BUBBLE_OPACITY, bubbleOpacity)
         .apply()
-      val view = bubbleView ?: return@post
-      val params = bubbleParams ?: return@post
-      view.bubbleSizeDp = if (fullscreenTucked) TUCK_SIZE_DP else bubbleSizeDp
-      view.alpha = if (fullscreenTucked) TUCK_ALPHA else bubbleOpacity
-      val bounds = screenBounds()
-      val size = view.bubbleSizePx
-      params.width = size
-      params.height = size
-      params.x = FloatingAssistantGeometry.clamp(
-        params.x,
-        0,
-        (bounds.width - size).coerceAtLeast(0),
-      )
-      params.y = FloatingAssistantGeometry.clampY(
-        params.y,
-        bounds.topInset,
-        bounds.bottomInset,
-        bounds.height,
-        size,
-      )
-      snapBubble(animate = false)
-      if (petPillView != null) {
-        positionPetPill()
-      }
+      applyOverlayWindow()
     }
   }
+
+  /**
+   * Switch between the bubble, the right edge handle and the user's sprite,
+   * and apply the matching size and opacity at once. Same limits as
+   * `src/floating/overlayStyle.ts`.
+   */
+  fun applyOverlayStyle(
+    mode: String?,
+    sizeDp: Int,
+    opacity: Float,
+    edgeHeight: Int,
+    edgeAlpha: Float,
+  ) {
+    mainHandler.post {
+      overlayMode = normalizeOverlayMode(mode)
+      bubbleSizeDp = sizeDp.coerceIn(
+        OverlayBubbleView.MIN_SIZE_DP,
+        OverlayBubbleView.MAX_SIZE_DP,
+      )
+      bubbleOpacity = opacity.coerceIn(0.4f, 1f)
+      edgeHeightDp = edgeHeight.coerceIn(
+        OverlayBubbleView.EDGE_HANDLE_HEIGHT_MIN_DP,
+        OverlayBubbleView.EDGE_HANDLE_HEIGHT_MAX_DP,
+      )
+      edgeOpacity = edgeAlpha.coerceIn(0.2f, 1f)
+      getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .putString(KEY_OVERLAY_MODE, overlayMode)
+        .putInt(KEY_BUBBLE_SIZE, bubbleSizeDp)
+        .putFloat(KEY_BUBBLE_OPACITY, bubbleOpacity)
+        .putInt(KEY_EDGE_HEIGHT, edgeHeightDp)
+        .putFloat(KEY_EDGE_OPACITY, edgeOpacity)
+        .apply()
+      bubbleView?.overlayMode = overlayMode
+      fullscreenTucked = false
+      applyOverlayWindow()
+    }
+  }
+
+  /** Resize the overlay window to the current style, then snap it. */
+  private fun applyOverlayWindow() {
+    val view = bubbleView ?: return
+    val params = bubbleParams ?: return
+    view.overlayMode = overlayMode
+    view.bubbleSizeDp = if (fullscreenTucked) TUCK_SIZE_DP else bubbleSizeDp
+    view.edgeHandleHeightDp = if (fullscreenTucked && overlayMode == OverlayBubbleView.MODE_EDGE_HANDLE) {
+      TUCK_EDGE_HEIGHT_DP
+    } else {
+      edgeHeightDp
+    }
+    view.alpha = if (fullscreenTucked) tuckAlpha() else windowAlpha()
+    val width = view.windowWidthPx
+    val height = view.windowHeightPx
+    params.width = width
+    params.height = height
+    params.x = FloatingAssistantGeometry.clamp(
+      params.x,
+      0,
+      maxHorizontalOffset(screenBounds(), width),
+    )
+    params.y = FloatingAssistantGeometry.clampY(
+      params.y,
+      screenBounds().topInset,
+      screenBounds().bottomInset,
+      screenBounds().height,
+      height,
+    )
+    snapBubble(animate = false)
+    if (petPillView != null) {
+      positionPetPill()
+    }
+  }
+
+  /** Largest safe window x: never inside the right cutout or status bar. */
+  private fun maxHorizontalOffset(bounds: ScreenBounds, width: Int): Int =
+    (bounds.width - width - bounds.rightInset).coerceAtLeast(0)
 
   /** Called by the native module when the React Native theme toggle changes. */
   fun applyThemeFromHost(mode: String) {
@@ -732,6 +840,7 @@ class FloatingAssistantService :
    * same request id replaces this "Stopped." line.
    */
   private fun requestStopFromCard() {
+    stopPhoneAgent()
     mainHandler.removeCallbacks(stopSafetyRunnable)
     mainHandler.removeCallbacks(streamFlushRunnable)
     streamFlushScheduled = false
@@ -762,15 +871,25 @@ class FloatingAssistantService :
   override fun onBubbleDragMove(rawX: Float, rawY: Float) {
     val params = bubbleParams ?: return
     val bounds = screenBounds()
-    val size = bubbleView?.bubbleSizePx ?: return
-    val maxX = (bounds.width - size).coerceAtLeast(0)
-    params.x = FloatingAssistantGeometry.clamp((rawX - dragOffsetX).roundToInt(), 0, maxX)
+    val view = bubbleView ?: return
+    val width = view.windowWidthPx
+    val height = view.windowHeightPx
+    // The edge handle stays flush with the right edge: only up and down.
+    params.x = if (overlayMode == OverlayBubbleView.MODE_EDGE_HANDLE) {
+      maxHorizontalOffset(bounds, width)
+    } else {
+      FloatingAssistantGeometry.clamp(
+        (rawX - dragOffsetX).roundToInt(),
+        bounds.leftInset,
+        maxHorizontalOffset(bounds, width),
+      )
+    }
     params.y = FloatingAssistantGeometry.clampY(
       (rawY - dragOffsetY).roundToInt(),
       bounds.topInset,
       bounds.bottomInset,
       bounds.height,
-      size,
+      height,
     )
     bubbleView?.let { updateViewLayoutSafely(it, params) }
     if (petPillView != null) {
@@ -785,9 +904,17 @@ class FloatingAssistantService :
    */
   override fun onBubbleDragEnd(rawX: Float, rawY: Float) {
     bubbleDragging = false
+    val params = bubbleParams
+    // On the edge handle, a swipe inward opens the card.
+    val swipedInward = overlayMode == OverlayBubbleView.MODE_EDGE_HANDLE &&
+      params != null &&
+      rawX < params.x - dp(14)
     snapBubble(animate = true)
     if (petPillView != null) {
       mainHandler.post { positionPetPill() }
+    }
+    if (swipedInward && !cardShown) {
+      showCard()
     }
   }
 
@@ -795,17 +922,21 @@ class FloatingAssistantService :
     val view = bubbleView ?: return
     val params = bubbleParams ?: return
     val bounds = screenBounds()
-    val size = view.bubbleSizePx
-    val margin = dp(6)
-    val maxX = (bounds.width - size - margin).coerceAtLeast(0)
-    val centeredX = params.x + size / 2
-    val targetX = if (centeredX < bounds.width / 2) margin.coerceAtMost(maxX) else maxX
+    val width = view.windowWidthPx
+    val height = view.windowHeightPx
+    // A landscape camera cutout must never cover the bubble: the snap margin
+    // grows to the cutout on each side, so both edges stay usable.
+    val leftMargin = maxOf(dp(6), bounds.leftInset)
+    val rightMargin = maxOf(dp(6), bounds.rightInset)
+    val maxX = (bounds.width - width - rightMargin).coerceAtLeast(leftMargin)
+    val centeredX = params.x + width / 2
+    val targetX = if (centeredX < bounds.width / 2) leftMargin.coerceAtMost(maxX) else maxX
     val targetY = FloatingAssistantGeometry.clampY(
       params.y,
       bounds.topInset,
       bounds.bottomInset,
       bounds.height,
-      size,
+      height,
     )
 
     snapAnimator?.cancel()
@@ -947,19 +1078,20 @@ class FloatingAssistantService :
     val view = petPillView ?: return
     val params = petPillParams ?: return
     val bubble = bubbleParams ?: return
-    val bubbleSize = bubbleView?.bubbleSizePx ?: return
+    val bubbleWidth = bubbleView?.windowWidthPx ?: return
+    val bubbleHeight = bubbleView?.windowHeightPx ?: bubbleWidth
     val bounds = screenBounds()
     val pillWidth = view.width.coerceAtLeast(dp(60))
     val pillHeight = view.height.coerceAtLeast(dp(32))
     val gap = dp(6)
-    val centeredX = bubble.x + bubbleSize / 2 - pillWidth / 2
+    val centeredX = bubble.x + bubbleWidth / 2 - pillWidth / 2
     params.x = FloatingAssistantGeometry.clamp(
       centeredX,
       0,
       (bounds.width - pillWidth).coerceAtLeast(0),
     )
     val above = bubble.y - pillHeight - gap
-    val rawY = if (above >= bounds.topInset) above else bubble.y + bubbleSize + gap
+    val rawY = if (above >= bounds.topInset) above else bubble.y + bubbleHeight + gap
     params.y = FloatingAssistantGeometry.clamp(
       rawY,
       bounds.topInset,
@@ -995,7 +1127,7 @@ class FloatingAssistantService :
     val menuWidth = dp(206)
     val view = OverlayQuickMenuView(this, palette, this)
     val bubbleParamsNow = bubbleParams
-    val bubbleSize = bubbleView?.bubbleSizePx ?: dp(60)
+    val bubbleSize = bubbleView?.windowWidthPx ?: dp(60)
     val params = WindowManager.LayoutParams(
       menuWidth,
       WindowManager.LayoutParams.WRAP_CONTENT,
@@ -1075,6 +1207,7 @@ class FloatingAssistantService :
 
   override fun onQuickStop() {
     hideQuickMenu()
+    stopPhoneAgent()
     stopSpeechFromTap()
     if (isGenerating) {
       requestStopFromCard()
@@ -1115,6 +1248,36 @@ class FloatingAssistantService :
    * fullscreen video or a game. Reading the window insets costs nothing and
    * never moves the window by itself.
    */
+  /**
+   * Make the overlay pass touches through for one gesture tap, so a
+   * `dispatchGesture` tap lands on the app below. Restored right after.
+   */
+  fun suspendTouchForGesture(durationMs: Long = 240L) {
+    mainHandler.post {
+      bubbleParams?.let { params ->
+        params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        bubbleView?.let { updateViewLayoutSafely(it, params) }
+      }
+      cardParams?.let { params ->
+        params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        cardView?.let { updateViewLayoutSafely(it, params) }
+      }
+      mainHandler.removeCallbacks(restoreTouchRunnable)
+      mainHandler.postDelayed(restoreTouchRunnable, durationMs)
+    }
+  }
+
+  private val restoreTouchRunnable = Runnable {
+    bubbleParams?.let { params ->
+      params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+      bubbleView?.let { updateViewLayoutSafely(it, params) }
+    }
+    cardParams?.let { params ->
+      params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+      cardView?.let { updateViewLayoutSafely(it, params) }
+    }
+  }
+
   private fun isFullscreenApp(): Boolean {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
       return false
@@ -1140,21 +1303,27 @@ class FloatingAssistantService :
     val params = bubbleParams ?: return
     val bounds = screenBounds()
     view.bubbleSizeDp = if (tuck) TUCK_SIZE_DP else bubbleSizeDp
-    view.alpha = if (tuck) TUCK_ALPHA else bubbleOpacity
-    val size = view.bubbleSizePx
-    params.width = size
-    params.height = size
+    view.edgeHandleHeightDp = if (tuck && overlayMode == OverlayBubbleView.MODE_EDGE_HANDLE) {
+      TUCK_EDGE_HEIGHT_DP
+    } else {
+      edgeHeightDp
+    }
+    view.alpha = if (tuck) tuckAlpha() else windowAlpha()
+    val width = view.windowWidthPx
+    val height = view.windowHeightPx
+    params.width = width
+    params.height = height
     params.x = FloatingAssistantGeometry.clamp(
       params.x,
-      0,
-      (bounds.width - size).coerceAtLeast(0),
+      bounds.leftInset,
+      maxHorizontalOffset(bounds, width),
     )
     params.y = FloatingAssistantGeometry.clampY(
       params.y,
       bounds.topInset,
       bounds.bottomInset,
       bounds.height,
-      size,
+      height,
     )
     snapBubble(animate = true)
     if (petPillView != null) {
@@ -1313,6 +1482,8 @@ class FloatingAssistantService :
     view.setGenerating(isGenerating)
     view.setListening(voiceListening)
     view.setCharacterState(characterState)
+    view.hideModelList()
+    view.clearConfirmation()
     view.setStatus("", false)
     view.setReplyText(buildTranscriptText())
     view.updatePlayback(0.0, 0.0, false)
@@ -1715,6 +1886,75 @@ class FloatingAssistantService :
     emitEvent(FloatingAssistantEvents.CYCLE_MODEL, Arguments.createMap())
   }
 
+  // ---------------------------------------------------------------------------
+  // Model header: every remote model plus local `.gguf` models
+  // ---------------------------------------------------------------------------
+
+  private var modelRequestId = ""
+  private val modelFallbackRunnable = Runnable {
+    cardView?.setStatus(
+      "No models saved yet. Add a provider or a .gguf model in the app.",
+      true,
+    )
+  }
+
+  /** Tap on the header model name: ask the host for the merged list. */
+  override fun onShowModels() {
+    if (!cardShown) {
+      showCard()
+    }
+    val id = "models-${UUID.randomUUID()}"
+    modelRequestId = id
+    cardView?.setStatus("Loading models…", false)
+    emitEvent(
+      FloatingAssistantEvents.LIST_MODELS,
+      Arguments.createMap().apply { putString("requestId", id) },
+    )
+    mainHandler.removeCallbacks(modelFallbackRunnable)
+    mainHandler.postDelayed(modelFallbackRunnable, MODEL_LIST_TIMEOUT_MS)
+  }
+
+  /** Fill the card list with the host's remote and local models. */
+  fun showModelChooserFromHost(requestId: String, modelsJson: String) {
+    mainHandler.post {
+      if (requestId.isNotEmpty() && requestId != modelRequestId) {
+        return@post
+      }
+      mainHandler.removeCallbacks(modelFallbackRunnable)
+      val rows = ArrayList<Pair<String, String>>()
+      runCatching {
+        val array = JSONArray(modelsJson.ifBlank { "[]" })
+        for (index in 0 until array.length()) {
+          val item = array.optJSONObject(index) ?: continue
+          val id = item.optString("id", "").trim()
+          val label = item.optString("label", "").trim()
+          if (id.isNotEmpty() && label.isNotEmpty()) {
+            rows.add(id to label)
+          }
+        }
+      }
+      if (!cardShown) {
+        showCard()
+      }
+      cardView?.showModelList(rows)
+      cardView?.setStatus(
+        if (rows.isEmpty()) "No models saved yet." else "Tap a model to switch.",
+        rows.isEmpty(),
+      )
+    }
+  }
+
+  override fun onModelSelected(id: String, label: String) {
+    modelRequestId = ""
+    mainHandler.removeCallbacks(modelFallbackRunnable)
+    setModelLabel(label)
+    emitEvent(
+      FloatingAssistantEvents.PICK_MODEL,
+      Arguments.createMap().apply { putString("id", id) },
+    )
+    cardView?.setStatus("Switching model…", false)
+  }
+
   /**
    * Open App: collapse the card, hand the finished chat to the main app and
    * start it through a PendingIntent. Android 14+ allows a background
@@ -1834,6 +2074,15 @@ class FloatingAssistantService :
   }
 
   override fun onScreenActionConfirmed() {
+    // One tap releases a sensitive agent step, then the loop continues.
+    if (agentPendingSensitive) {
+      agentPendingSensitive = false
+      cardView?.clearConfirmation()
+      cardView?.setStatus("Confirmed. Continuing…", false)
+      mainHandler.removeCallbacks(agentStepRunnable)
+      mainHandler.postDelayed(agentStepRunnable, 120L)
+      return
+    }
     val kind = pendingActionKind
     val argsJson = pendingActionArgs
     pendingActionKind = ""
@@ -1842,9 +2091,13 @@ class FloatingAssistantService :
     if (kind.isEmpty()) {
       return
     }
+    if (kind == REQUEST_ACCESSIBILITY_SETTINGS) {
+      openAccessibilityFromOverlay()
+      return
+    }
     val service = FloatingAssistantAccessibilityService.instance
     if (service == null) {
-      cardView?.setStatus("Screen reader is off. Turn it on in the app.", true)
+      requestScreenAccess()
       return
     }
     val args = runCatching {
@@ -1856,6 +2109,9 @@ class FloatingAssistantService :
   override fun onScreenActionCancelled() {
     pendingActionKind = ""
     pendingActionArgs = ""
+    if (agentRunning) {
+      stopPhoneAgent()
+    }
     cardView?.clearConfirmation()
     cardView?.setStatus("Action cancelled.", false)
   }
@@ -2358,10 +2614,10 @@ class FloatingAssistantService :
         val params = bubbleParams
         if (view != null && params != null) {
           view.bubbleSizeDp = bubbleSizeDp
-          view.alpha = bubbleOpacity
-          val size = view.bubbleSizePx
-          params.width = size
-          params.height = size
+          view.edgeHandleHeightDp = edgeHeightDp
+          view.alpha = windowAlpha()
+          params.width = view.windowWidthPx
+          params.height = view.windowHeightPx
           updateViewLayoutSafely(view, params)
         }
       }
@@ -2456,10 +2712,7 @@ class FloatingAssistantService :
   fun readScreenForContext() {
     val service = FloatingAssistantAccessibilityService.instance
     if (service == null) {
-      cardView?.setStatus(
-        "Screen reader is off. Turn on the optional screen reader in the app.",
-        true,
-      )
+      requestScreenAccess()
       return
     }
     cardView?.setStatus("Reading screen…", false)
@@ -2506,6 +2759,185 @@ class FloatingAssistantService :
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Multi-step phone agent (plan comes from src/floating/phoneAgent.ts)
+  // ---------------------------------------------------------------------------
+
+  private var agentSteps = JSONArray()
+  private var agentStepIndex = 0
+  private var agentRunning = false
+  private var agentPendingSensitive = false
+  private val agentStepRunnable = Runnable { runPhoneAgentStep() }
+
+  /**
+   * Run a bounded plan: Look -> Act -> Wait (~600 ms) -> Verify, at most six
+   * steps. Every step reads the live node tree first, so targets never go
+   * stale. Stop cancels at once.
+   */
+  fun performPhonePlanFromHost(stepsJson: String) {
+    mainHandler.post {
+      if (!screenActionsEnabled()) {
+        cardView?.setStatus("Turn on safe phone actions in the app first.", true)
+        return@post
+      }
+      val service = FloatingAssistantAccessibilityService.instance
+      if (service == null) {
+        requestScreenAccess()
+        return@post
+      }
+      val steps = runCatching {
+        JSONArray(stepsJson.ifBlank { "[]" })
+      }.getOrElse { JSONArray() }
+      if (steps.length() == 0) {
+        return@post
+      }
+      stopPhoneAgent()
+      agentSteps = steps
+      agentStepIndex = 0
+      agentRunning = true
+      if (!cardShown) {
+        showCard()
+      }
+      cardView?.setStatus("Working on your phone… Tap Stop to cancel.", false)
+      runPhoneAgentStep()
+    }
+  }
+
+  private fun stopPhoneAgent() {
+    agentRunning = false
+    agentPendingSensitive = false
+    agentSteps = JSONArray()
+    agentStepIndex = 0
+    mainHandler.removeCallbacks(agentStepRunnable)
+  }
+
+  private fun runPhoneAgentStep() {
+    if (!agentRunning) {
+      return
+    }
+    val service = FloatingAssistantAccessibilityService.instance
+    if (service == null) {
+      stopPhoneAgent()
+      requestScreenAccess()
+      return
+    }
+    if (agentStepIndex >= agentSteps.length()) {
+      finishPhoneAgent("Done.")
+      return
+    }
+    val step = agentSteps.optJSONObject(agentStepIndex)
+    if (step == null) {
+      agentStepIndex += 1
+      runPhoneAgentStep()
+      return
+    }
+    val kind = step.optString("kind", "").trim().lowercase()
+    val args = step.optJSONObject("args") ?: JSONObject()
+    val label = step.optString("label", "")
+    if (label.isNotEmpty()) {
+      showStepPill(label)
+    }
+
+    // Look: a fresh snapshot of the live window before every step.
+    val snapshot = runCatching { service.agentSnapshot() }.getOrNull()
+    if (snapshot != null && label.isNotEmpty()) {
+      cardView?.setStatus("$label ${snapshot.packageName ?: ""}".trim(), false)
+    }
+
+    val sensitive = FloatingActionExecutor.requiresConfirmation(
+      if (kind == "tap_video" || kind == "read_screen") FloatingActionExecutor.KIND_TAP else kind,
+      args,
+      snapshot?.packageName,
+      args.optString("text", "").ifEmpty { null },
+    )
+    if (sensitive && !agentPendingSensitive) {
+      agentPendingSensitive = true
+      cardView?.requestConfirmation(
+        FloatingActionExecutor.confirmationMessage(kind, args, args.optString("text", "").ifEmpty { null }),
+      )
+      cardView?.setStatus("One tap to continue.", false)
+      return
+    }
+
+    // Act, then wait and verify on the next loop pass.
+    val result = runCatching {
+      when (kind) {
+        "read_screen" -> if (snapshot == null) {
+          "Could not read the screen."
+        } else {
+          "Read ${snapshot.labels.size} items."
+        }
+        "tap_text" -> if (service.clickByText(args.optString("text", ""))) {
+          "Done: tapped ${args.optString("text")}."
+        } else {
+          "No \"${args.optString("text")}\" on screen."
+        }
+        "type_text" -> if (service.typeTextIntoField(args.optString("text", ""))) {
+          "Done: text typed."
+        } else {
+          "No text field is ready."
+        }
+        "tap_video" -> if (service.tapFirstVideo(snapshot)) {
+          "Done: started the first video."
+        } else {
+          "No video is on screen."
+        }
+        else -> FloatingActionExecutor.execute(service, kind, args)
+      }
+    }.getOrElse { "Could not run the step." }
+
+    cardView?.setStatus(result, false)
+    if (label.isNotEmpty()) {
+      showStepPill(result)
+    }
+    agentStepIndex += 1
+    val failed = result.startsWith("Could not") ||
+      result.startsWith("No ") ||
+      result.startsWith("Unsupported")
+    if (failed || agentStepIndex >= agentSteps.length()) {
+      finishPhoneAgent(result)
+      return
+    }
+    mainHandler.removeCallbacks(agentStepRunnable)
+    mainHandler.postDelayed(agentStepRunnable, AGENT_STEP_WAIT_MS)
+  }
+
+  private fun finishPhoneAgent(message: String) {
+    val clean = message.trim().ifEmpty { "Done." }
+    stopPhoneAgent()
+    setCharacterStateInternal(FloatingAssistantAvatar.STATE_IDLE)
+    cardView?.clearConfirmation()
+    cardView?.setStatus(clean, false)
+    showStepPill(clean)
+  }
+
+  /** Clear one-tap prompt: App info -> Allow restricted settings -> Accessibility. */
+  private fun requestScreenAccess() {
+    if (!cardShown) {
+      showCard()
+    }
+    pendingActionKind = REQUEST_ACCESSIBILITY_SETTINGS
+    pendingActionArgs = "{}"
+    cardView?.setStatus(
+      "Screen access is off. Open App info → ⋮ → Allow restricted settings → Accessibility → BD Floating Assistant.",
+      true,
+    )
+    cardView?.requestConfirmation("Open Accessibility settings now?")
+  }
+
+  private fun openAccessibilityFromOverlay() {
+    try {
+      startActivity(
+        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        },
+      )
+      cardView?.setStatus("Turn on BD Floating Assistant, then come back.", false)
+    } catch (_: Throwable) {
+      cardView?.setStatus("Could not open Accessibility settings.", true)
+    }
+  }
+
   /** Run one opt-in phone action requested by the assistant. */
   fun performScreenActionFromHost(kind: String, argsJson: String) {
     mainHandler.post {
@@ -2520,7 +2952,7 @@ class FloatingAssistantService :
       }
       val service = FloatingAssistantAccessibilityService.instance
       if (service == null) {
-        cardView?.setStatus("Screen reader is off. Turn it on in the app.", true)
+        requestScreenAccess()
         return@post
       }
       val args = runCatching {

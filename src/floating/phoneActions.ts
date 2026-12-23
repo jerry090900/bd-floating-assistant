@@ -1,3 +1,5 @@
+import { canonicalizeKeywords } from './fuzzy';
+
 /**
  * Phone action rules for Rem: open an app by name, tap a button by text,
  * type into the active field.
@@ -21,6 +23,22 @@ export interface PhoneAction {
   kind: PhoneActionKind;
   args: Record<string, string | number>;
 }
+
+/** Command verbs, so "opn yotube" still opens YouTube. */
+export const PHONE_KEYWORDS: readonly string[] = [
+  'open',
+  'launch',
+  'start',
+  'tap',
+  'click',
+  'type',
+  'write',
+  'scroll',
+  'back',
+  'home',
+  'play',
+  'search',
+];
 
 /** Apps that touch money, messages or security settings. */
 const SENSITIVE_APPS = [
@@ -75,7 +93,11 @@ function cleanQuery(value: string): string {
  * a question instead of tapping a random button.
  */
 export function parsePhoneCommand(text: string): PhoneAction | null {
-  const clean = text.replace(/\s+/g, ' ').trim();
+  // Spell tolerance first: "opn yotube" -> "open yotube".
+  const clean = canonicalizeKeywords(
+    text.replace(/\s+/g, ' ').trim(),
+    PHONE_KEYWORDS,
+  );
   if (!clean || clean.length > 160) {
     return null;
   }

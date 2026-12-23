@@ -44,14 +44,24 @@ import {
   BUBBLE_OPACITY_OPTIONS,
   BUBBLE_SIZE_OPTIONS,
   BUBBLE_STORAGE_KEY,
-  DEFAULT_BUBBLE_SETTINGS,
   formatBubbleOpacity,
   formatBubbleSize,
-  normalizeBubbleSettings,
   parseBubbleSettings,
-  serializeBubbleSettings,
-  type BubbleSettings,
 } from './src/floating/bubbleSettings';
+import {
+  DEFAULT_OVERLAY_STYLE,
+  EDGE_HANDLE_HEIGHT_OPTIONS,
+  EDGE_HANDLE_OPACITY_OPTIONS,
+  OVERLAY_STYLE_OPTIONS,
+  OVERLAY_STYLE_STORAGE_KEY,
+  formatEdgeHandleHeight,
+  formatEdgeHandleOpacity,
+  normalizeOverlayStyle,
+  overlayStyleLabel,
+  parseOverlayStyle,
+  serializeOverlayStyle,
+  type OverlayStyleSettings,
+} from './src/floating/overlayStyle';
 import { markdownToDisplayText } from './src/floating/replyFormat';
 import {
   DEFAULT_WEB_SEARCH_PREFS,
@@ -210,7 +220,8 @@ function ControlScreen(): React.JSX.Element {
   // Set while a saved persona is being edited, so Save updates it in place.
   const [editingPersonaId, setEditingPersonaId] = useState('');
   const [sharedText, setSharedText] = useState('');
-  const [bubble, setBubble] = useState<BubbleSettings>(DEFAULT_BUBBLE_SETTINGS);
+  const [overlayStyle, setOverlayStyle] =
+    useState<OverlayStyleSettings>(DEFAULT_OVERLAY_STYLE);
   const [banner, setBanner] = useState<ConnectionBanner>({
     title: 'API key needed',
     body: 'Pick a provider profile, paste your API key, and save. Models load automatically.',
@@ -247,12 +258,25 @@ function ControlScreen(): React.JSX.Element {
     loadWebSearchPrefs()
       .then(prefs => setWebSearch(prefs))
       .catch(() => undefined);
-    readStorageValue(BUBBLE_STORAGE_KEY)
-      .then(raw => {
-        const saved = parseBubbleSettings(raw);
-        setBubble(saved);
+    Promise.all([
+      readStorageValue(OVERLAY_STYLE_STORAGE_KEY),
+      readStorageValue(BUBBLE_STORAGE_KEY),
+    ])
+      .then(([styleRaw, bubbleRaw]) => {
+        // Older builds saved the bubble size and opacity only.
+        const legacy = parseBubbleSettings(bubbleRaw);
+        const saved = styleRaw
+          ? parseOverlayStyle(styleRaw)
+          : normalizeOverlayStyle(legacy);
+        setOverlayStyle(saved);
         if (isFloatingNativeAvailable()) {
-          floatingBridge.setBubbleAppearance(saved.sizeDp, saved.opacity);
+          floatingBridge.setOverlayStyle(
+            saved.mode,
+            saved.sizeDp,
+            saved.opacity,
+            saved.edgeHeightDp,
+            saved.edgeOpacity,
+          );
         }
       })
       .catch(() => undefined);
@@ -570,19 +594,24 @@ function ControlScreen(): React.JSX.Element {
     [setStatusMessage, sharedText],
   );
 
-  const applyBubbleSettings = useCallback(
-    async (next: BubbleSettings) => {
-      const clean = normalizeBubbleSettings(next);
-      setBubble(clean);
-      await writeStorageValue(BUBBLE_STORAGE_KEY, serializeBubbleSettings(clean));
-      if (isFloatingNativeAvailable()) {
-        floatingBridge.setBubbleAppearance(clean.sizeDp, clean.opacity);
-      }
-      setStatusMessage(
-        `Bubble size ${formatBubbleSize(clean.sizeDp)} · opacity ${formatBubbleOpacity(
-          clean.opacity,
-        )}.`,
+  const applyOverlayStyle = useCallback(
+    async (next: OverlayStyleSettings) => {
+      const clean = normalizeOverlayStyle(next);
+      setOverlayStyle(clean);
+      await writeStorageValue(
+        OVERLAY_STYLE_STORAGE_KEY,
+        serializeOverlayStyle(clean),
       );
+      if (isFloatingNativeAvailable()) {
+        floatingBridge.setOverlayStyle(
+          clean.mode,
+          clean.sizeDp,
+          clean.opacity,
+          clean.edgeHeightDp,
+          clean.edgeOpacity,
+        );
+      }
+      setStatusMessage(`${overlayStyleLabel(clean.mode)} ready.`);
     },
     [setStatusMessage],
   );
@@ -1212,7 +1241,7 @@ function ControlScreen(): React.JSX.Element {
             { backgroundColor: colors.surface, borderColor: colors.border },
           ]}>
           <Text style={[styles.cardTitle, { color: colors.text }]}>
-            Floating bubble
+            Floating assistant
           </Text>
           <View style={styles.statusRow}>
             <View
@@ -1236,26 +1265,30 @@ function ControlScreen(): React.JSX.Element {
             {hydrated ? '' : ' · Loading saved settings…'}
           </Text>
           <Text style={[styles.caption, { color: colors.textMuted }]}>
-            Tap the bubble to chat. Double tap for quick actions. Hold to talk.
-            Drag it to either edge to snap it.
+            Tap to chat. Double tap for quick actions. Hold to talk. Drag it to
+            either edge to snap it.
           </Text>
           <View style={styles.buttonGap} />
           <Text style={[styles.rowTitle, { color: colors.text }]}>
-            Bubble size
+            Overlay style
           </Text>
           <Text style={[styles.caption, { color: colors.textMuted }]}>{
-            formatBubbleSize(bubble.sizeDp)
+            OVERLAY_STYLE_OPTIONS.find(
+              option => option.mode === overlayStyle.mode,
+            )?.description ?? ''
           }</Text>
           <View style={styles.themeRow}>
-            {BUBBLE_SIZE_OPTIONS.map(sizeDp => (
+            {OVERLAY_STYLE_OPTIONS.map(option => (
               <Pressable
-                key={sizeDp}
-                testID={`bubble-size-${sizeDp}`}
+                key={option.mode}
+                testID={`overlay-style-${option.mode}`}
                 accessibilityRole="button"
-                accessibilityState={{ selected: bubble.sizeDp === sizeDp }}
-                accessibilityLabel={`Bubble size ${sizeDp} dp`}
+                accessibilityState={{
+                  selected: overlayStyle.mode === option.mode,
+                }}
+                accessibilityLabel={`Overlay style ${option.label}`}
                 onPress={() => {
-                  applyBubbleSettings({ ...bubble, sizeDp }).catch(
+                  applyOverlayStyle({ ...overlayStyle, mode: option.mode }).catch(
                     () => undefined,
                   );
                 }}
@@ -1263,7 +1296,7 @@ function ControlScreen(): React.JSX.Element {
                   styles.themeOption,
                   {
                     backgroundColor:
-                      bubble.sizeDp === sizeDp
+                      overlayStyle.mode === option.mode
                         ? colors.primary
                         : colors.surfaceLight,
                     borderColor: colors.border,
@@ -1274,7 +1307,52 @@ function ControlScreen(): React.JSX.Element {
                     styles.themeOptionText,
                     {
                       color:
-                        bubble.sizeDp === sizeDp
+                        overlayStyle.mode === option.mode
+                          ? colors.onPrimary
+                          : colors.text,
+                    },
+                  ]}>
+                  {option.label}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          <View style={styles.buttonGap} />
+          <Text style={[styles.rowTitle, { color: colors.text }]}>
+            Bubble size
+          </Text>
+          <Text style={[styles.caption, { color: colors.textMuted }]}>{
+            formatBubbleSize(overlayStyle.sizeDp)
+          }</Text>
+          <View style={styles.themeRow}>
+            {BUBBLE_SIZE_OPTIONS.map(sizeDp => (
+              <Pressable
+                key={sizeDp}
+                testID={`bubble-size-${sizeDp}`}
+                accessibilityRole="button"
+                accessibilityState={{ selected: overlayStyle.sizeDp === sizeDp }}
+                accessibilityLabel={`Bubble size ${sizeDp} dp`}
+                onPress={() => {
+                  applyOverlayStyle({ ...overlayStyle, sizeDp }).catch(
+                    () => undefined,
+                  );
+                }}
+                style={[
+                  styles.themeOption,
+                  {
+                    backgroundColor:
+                      overlayStyle.sizeDp === sizeDp
+                        ? colors.primary
+                        : colors.surfaceLight,
+                    borderColor: colors.border,
+                  },
+                ]}>
+                <Text
+                  style={[
+                    styles.themeOptionText,
+                    {
+                      color:
+                        overlayStyle.sizeDp === sizeDp
                           ? colors.onPrimary
                           : colors.text,
                     },
@@ -1286,10 +1364,10 @@ function ControlScreen(): React.JSX.Element {
           </View>
           <View style={styles.buttonGap} />
           <Text style={[styles.rowTitle, { color: colors.text }]}>
-            Bubble opacity
+            Bubble opacity (Bubble and Character styles)
           </Text>
           <Text style={[styles.caption, { color: colors.textMuted }]}>{
-            formatBubbleOpacity(bubble.opacity)
+            formatBubbleOpacity(overlayStyle.opacity)
           }</Text>
           <View style={styles.themeRow}>
             {BUBBLE_OPACITY_OPTIONS.map(opacity => (
@@ -1297,12 +1375,12 @@ function ControlScreen(): React.JSX.Element {
                 key={opacity}
                 testID={`bubble-opacity-${Math.round(opacity * 100)}`}
                 accessibilityRole="button"
-                accessibilityState={{ selected: bubble.opacity === opacity }}
+                accessibilityState={{ selected: overlayStyle.opacity === opacity }}
                 accessibilityLabel={`Bubble opacity ${Math.round(
                   opacity * 100,
                 )} percent`}
                 onPress={() => {
-                  applyBubbleSettings({ ...bubble, opacity }).catch(
+                  applyOverlayStyle({ ...overlayStyle, opacity }).catch(
                     () => undefined,
                   );
                 }}
@@ -1310,7 +1388,7 @@ function ControlScreen(): React.JSX.Element {
                   styles.themeOption,
                   {
                     backgroundColor:
-                      bubble.opacity === opacity
+                      overlayStyle.opacity === opacity
                         ? colors.primary
                         : colors.surfaceLight,
                     borderColor: colors.border,
@@ -1321,12 +1399,108 @@ function ControlScreen(): React.JSX.Element {
                     styles.themeOptionText,
                     {
                       color:
-                        bubble.opacity === opacity
+                        overlayStyle.opacity === opacity
                           ? colors.onPrimary
                           : colors.text,
                     },
                   ]}>
                   {Math.round(opacity * 100)}%
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          <View style={styles.buttonGap} />
+          <Text style={[styles.rowTitle, { color: colors.text }]}>
+            Edge handle size
+          </Text>
+          <Text style={[styles.caption, { color: colors.textMuted }]}>{
+            formatEdgeHandleHeight(overlayStyle.edgeHeightDp)
+          }</Text>
+          <View style={styles.themeRow}>
+            {EDGE_HANDLE_HEIGHT_OPTIONS.map(edgeHeightDp => (
+              <Pressable
+                key={edgeHeightDp}
+                testID={`edge-height-${edgeHeightDp}`}
+                accessibilityRole="button"
+                accessibilityState={{
+                  selected: overlayStyle.edgeHeightDp === edgeHeightDp,
+                }}
+                accessibilityLabel={`Edge handle size ${edgeHeightDp} dp`}
+                onPress={() => {
+                  applyOverlayStyle({ ...overlayStyle, edgeHeightDp }).catch(
+                    () => undefined,
+                  );
+                }}
+                style={[
+                  styles.themeOption,
+                  {
+                    backgroundColor:
+                      overlayStyle.edgeHeightDp === edgeHeightDp
+                        ? colors.primary
+                        : colors.surfaceLight,
+                    borderColor: colors.border,
+                  },
+                ]}>
+                <Text
+                  style={[
+                    styles.themeOptionText,
+                    {
+                      color:
+                        overlayStyle.edgeHeightDp === edgeHeightDp
+                          ? colors.onPrimary
+                          : colors.text,
+                    },
+                  ]}>
+                  {edgeHeightDp}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          <View style={styles.buttonGap} />
+          <Text style={[styles.rowTitle, { color: colors.text }]}>
+            Edge idle opacity
+          </Text>
+          <Text style={[styles.caption, { color: colors.textMuted }]}>{
+            formatEdgeHandleOpacity(overlayStyle.edgeOpacity)
+          }</Text>
+          <View style={styles.themeRow}>
+            {EDGE_HANDLE_OPACITY_OPTIONS.map(edgeOpacity => (
+              <Pressable
+                key={edgeOpacity}
+                testID={`edge-opacity-${Math.round(edgeOpacity * 100)}`}
+                accessibilityRole="button"
+                accessibilityState={{
+                  selected: overlayStyle.edgeOpacity === edgeOpacity,
+                }}
+                accessibilityLabel={`Edge handle opacity ${Math.round(
+                  edgeOpacity * 100,
+                )} percent`}
+                onPress={() => {
+                  applyOverlayStyle({ ...overlayStyle, edgeOpacity }).catch(
+                    () => undefined,
+                  );
+                }}
+                style={[
+                  styles.themeOption,
+                  {
+                    backgroundColor:
+                      overlayStyle.edgeOpacity === edgeOpacity
+                        ? colors.primary
+                        : colors.surfaceLight,
+                    borderColor: colors.border,
+                  },
+                ]}>
+                <Text
+                  style={[
+                    styles.themeOptionText,
+                    {
+                      color:
+                        overlayStyle.edgeOpacity === edgeOpacity
+                          ? colors.onPrimary
+                          : colors.text,
+                    },
+                  ]}>
+                  {Math.round(edgeOpacity * 100)}%
                 </Text>
               </Pressable>
             ))}

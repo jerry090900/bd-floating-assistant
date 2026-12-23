@@ -33,7 +33,10 @@ Copy these folders from this repo into `jerry090900/BD-ai`:
    voice-only minimized replies), `phoneActions.ts` (open-app / tap-text
    commands, step labels and the safe-action confirmation rule),
    `dailyActions.ts` (local timers, alarms, reminders, YouTube, Maps and
-   message drafts) and `mathEval.ts` (offline math and percentages). They are
+   message drafts), `mathEval.ts` (offline math and percentages),
+   `overlayStyle.ts` (three overlay styles and their limits), `fuzzy.ts`
+   (typo tolerance), `phoneAgent.ts` (bounded multi-step phone plan) and
+   `allModels.ts` (remote + `.gguf` model list). They are
    pure TypeScript with no `src/floating/` cycles, so BD-ai can copy them as
    they are. There is no character module to copy any more: the drawn
    characters, moods and Safe / Adult modes were removed.
@@ -61,7 +64,7 @@ Copy these folders from this repo into `jerry090900/BD-ai`:
    `FloatingEdgeGuard.kt`, `FloatingNotifyText.kt`,
    `FloatingAssistantEvents.kt`, `FloatingAssistantPalette.kt`,
    `FloatingAssistantGeometry.kt`, `FloatingAssistantPackage.kt`,
-   `FloatingDailyIntentLauncher.kt`,
+   `FloatingDailyIntentLauncher.kt`, `OverlayIconButton.kt`,
    `FloatingAssistantNotifications.kt`, `FloatingReplyFormat.kt`,
    `OverlayCaptionView.kt`, `FloatingAssistantShared.kt`.
 
@@ -340,6 +343,15 @@ JS → native bridge calls (all in `FloatingAssistantModule`):
 - Pet bubble look: `setBubbleAppearance(sizeDp, opacity)` applies the bubble
   size (44–76 dp) and opacity (0.4–1) at once; the service saves both in its
   shared preferences (`bubble_size_dp`, `bubble_opacity`).
+- Overlay style: `setOverlayStyle(mode, sizeDp, opacity, edgeHeightDp,
+  edgeOpacity)` switches `bubble` / `edge_handle` / `character` and saves the
+  edge handle height (72–220 dp) and idle opacity (0.2–1).
+- Phone agent: `performPhonePlan(stepsJson)` runs the bounded plan from
+  `phoneAgent.ts` (look → act → wait 600 ms → verify, max 6 steps).
+- Model header: the card asks for every model with the
+  `FloatingAssistantListModels` event and fills the list with
+  `showModelChooser(requestId, modelsJson)`. A tap emits
+  `FloatingAssistantPickModel` `{ id }`.
 - Web search: `setWebSearchMode('off'|'auto'|'on')` keeps the card chip in
   sync (`setWebSearchEnabled(true/false)` still works and maps to on/off). The
   chip emits `FloatingAssistantToggleWebSearch` (`{ mode, enabled }`) to the
@@ -455,6 +467,38 @@ setting with `src/floating/webSearchPrefs.ts`.
   `cycleModel` event. When you replace `createBdAiAdapter()` with BD-ai's own
   adapter, BD-ai's `providerStore.ts` / `capabilityRouter.ts` can take over
   those two hooks; the native overlay still emits `cycleModel`.
+- Card buttons are icons: **Send/Stop**, **Play/Pause**, **Open**, **Summarize**,
+  **Reply**, **Translate**, **Explain**, **Read screen**, **Copy**, **Share**,
+  **Paste**, **Web**, **New**, **Mic** and **Pin** are drawn by
+  `OverlayIconButton.kt` (vector strokes on a rounded background), so nothing
+  is clipped on a narrow screen. Every button sets `contentDescription`.
+  Confirm and Cancel stay short text buttons.
+- Card header model name: the active model shows under `BD Assistant` and the
+  status. A tap asks the host for every model of every saved provider plus
+  local `.gguf` files, and shows one tappable list in the card.
+### BD-AI MERGE HOOK — `onListAllModels` / local `.gguf`
+
+`src/floating/allModels.ts` merges remote and local models.
+`hostController.ts` has `getLocalGgufModels()` with a
+`// BD-AI MERGE HOOK` comment. In BD-ai, return the downloaded files there:
+
+```ts
+// hostController.ts, inside BD-ai
+export function getLocalGgufModels(): unknown[] {
+  // BD-AI MERGE HOOK — downloaded on-device models
+  return useBdAiModels.getState().downloaded.map(file => ({
+    id: file.id,
+    name: file.name,
+    path: file.path,
+    sizeBytes: file.size,
+  }));
+}
+```
+
+They then appear in the card list as `On-device (.gguf) · <name>`. A local
+pick emits `FloatingAssistantPickModel`, so BD-ai's model loader can switch to
+it. The standalone app has no on-device runner and returns an empty list.
+
 - Card header: the `–` and `×` buttons were removed. Tap anywhere outside the
   card to collapse it; the card window is removed at once, so touches reach the
   app below. The red drag-to-Stop target and the notification Stop button still
@@ -466,11 +510,11 @@ setting with `src/floating/webSearchPrefs.ts`.
 - TTS: `FloatingAssistantTts` strips Markdown before `speak()`, so it never
   says "asterisk asterisk" or "backquote". `src/floating/ttsText.ts` holds the
   same rules for tests.
-- Overlay visuals: `OverlayBubbleView` draws a crisp theme-aware `BD` badge or
-  a downsampled ~128×128 px private custom image loaded by
+- Overlay visuals: `OverlayBubbleView` draws a crisp theme-aware circle, the
+  slim edge handle pill, or a downsampled private `.png` / `.gif` loaded by
   `FloatingAssistantAvatar`. The card header shows `BD Assistant`, the status
-  label (`Ready`, `Reading screen…`, `Thinking…`, `Speaking…`), a **Read
-  screen** chip and a confirmation prompt before sensitive screen actions.
+  label (`Ready`, `Reading screen…`, `Thinking…`, `Speaking…`), the model name
+  and a confirmation prompt before sensitive screen actions.
   The service drives states through `setBubbleStateInternal()`. No extra
   wiring is needed in BD-ai.
 - `OverlayQuickMenuView` has a **Switch provider** row that emits the same
@@ -516,7 +560,42 @@ const systemPrompt = activeSystemPrompt(state);
 Applying a preset only changes `settings.systemPrompt`; API keys and provider
 profiles are untouched. The standalone app wires this in `App.tsx`.
 
-## 4c. Local daily intents (no model call)
+## 4c. Spell-tolerant intents and the multi-step phone agent
+
+`src/floating/fuzzy.ts` gives local commands a small typo tolerance:
+`"opn yotube"` → open YouTube, `"tmer"`, `"alrm"`, `"remider"` and
+`"serch"` still resolve on the phone. Rules: 3–6 letters allow one edit,
+7+ allow two, and the first letter must match, so real questions stay
+questions. `FloatingAppIndex.resolve()` has the same fallback for app names.
+A countdown reminder (`"set a reminder for 2 minutes"`) becomes a timer with
+the label `"Reminder"`.
+
+`src/floating/phoneAgent.ts` builds a bounded plan (max 6 steps) from a
+compound command, for example `"Open YouTube and search for lo-fi beats"` →
+`open_app_name`, `read_screen`, `tap_text Search`, `type_text`, `tap_text
+Search`. `nextAgentDecision()` is the pure Look → decide step, so Jest covers
+it. `hostController.ts` calls `floatingBridge.performPhonePlan(stepsJson)`,
+and `FloatingAssistantService` runs the plan with
+`FloatingAssistantAccessibilityService`:
+
+- **Look before every step:** `agentSnapshot()` walks the live window and
+  returns labels, whether a text field exists and a video count. Targets are
+  never stale.
+- **ACTION_CLICK first:** `clickByText()` finds the node and walks up to the
+  clickable parent; only when none has `ACTION_CLICK` does it fall back to a
+  guarded gesture. The gesture call sets `FLAG_NOT_TOUCHABLE` on the bubble
+  and card for ~240 ms, so the tap reaches the app below.
+- **Text and video:** `typeTextIntoField()` uses `ACTION_SET_TEXT` on the
+  focused or first non-password field; `tapFirstVideo()` taps the first video
+  result when the user asked to start a video.
+- **Status and safety:** the Pet pill shows each step (`Opening YouTube…`,
+  `Tapping Search…`, `Typing…`). `Stop` cancels at once. Sensitive steps
+  (send, pay, delete, a message app) pause for one confirmation tap.
+- **Android 17 restricted settings:** when Accessibility is off, the card
+  shows `App info → ⋮ → Allow restricted settings → Accessibility → BD
+  Floating Assistant` and a one-tap **Open Accessibility settings** button.
+
+## 4d. Local daily intents (no model call)
 
 `src/floating/dailyActions.ts` and `src/floating/mathEval.ts` answer a clear
 command on the phone before the model is called. `hostController.ts` checks
@@ -611,20 +690,26 @@ Gradle, and deletes the temp file in an `if: always()` step.
   inward side: `Thinking…`, `Searching web…`, `Speaking…` or a 1–2 line
   preview of the newest reply. It is touch-through and hides about 5 s after
   speech ends. Position and text rules live in `src/floating/petPill.ts`.
-- **Rem character, not a circle:** `OverlayBubbleView` has no circular
-  background, no border ring and no letter badge. `RemCharacterRenderer.kt`
-  draws a chibi maid (sky-blue bob with the long bang, pink X hairpin and
-  ribbon, white frilled headband, one big blue eye, black dress, white
-  apron) straight on the Canvas at 72 : 100 width to height. She is 84 dp
-  tall by default (64–120 dp from the size slider). Her idle bob, blink,
-  speaking mouth, thinking tilt and sparkles come from one `ValueAnimator`
-  on a `LAYER_TYPE_HARDWARE` layer. The animator pauses when the bubble is
-  hidden, detached, or the screen is off (`ACTION_SCREEN_OFF`).
+- **Three overlay styles:** the app screen saves one choice under
+  `bd.floating.overlay.style.v1` (`src/floating/overlayStyle.ts`) and pushes
+  it with `setOverlayStyle`:
+  1. `bubble` — clean 44–76 dp circle (default 60 dp), 40–100 % opacity.
+  2. `edge_handle` — slim 22 dp translucent pill flush with the right edge,
+     72–220 dp tall (default 132 dp), 20–100 % idle opacity (default 60 %).
+     Tap or swipe inward opens the card; hold starts voice + screen capture.
+  3. `character` — the user's own uncropped `.png` / animated `.gif` sprite
+     (`ImageDecoder` + `AnimatedImageDrawable`, stopped when hidden or
+     released).
+- **Landscape cutout:** `screenBounds()` reads
+  `WindowInsets.Type.systemBars() or displayCutout()` **including hidden
+  insets**, so `leftInset` / `rightInset` cover a landscape camera cutout.
+  `snapBubble()` uses `max(6 dp, cutout)` as the left and right margin, and
+  drag, tuck and restore clamp inside both. The bubble can always snap and
+  auto-tuck on the left and the right edge of a fullscreen video or game.
 - **Bubble size and opacity:** the app screen has **Bubble size**
-  (64/72/84/96/120 dp, default 84) and **Bubble opacity** (40/60/80/100 %,
-  default 100 %). Both are saved under `bd.floating.bubble.v1` and pushed
-  immediately with `setBubbleAppearance(sizeDp, opacity)`; the service
-  re-snaps the bubble to its edge with the new size.
+  (44/52/60/68/76 dp) and **Bubble opacity** (40/60/80/100 %), plus
+  **Edge handle size** and **Edge idle opacity**. Every value is pushed at
+  once and the service re-snaps the overlay to its edge.
 - **One tap stops speech:** while Rem is speaking (`Speaking…` in the pill
   or TTS active), one tap on the bubble calls `FloatingAssistantTts.stop()`,
   clears the speech pill, sets the bubble state back to `idle` and returns

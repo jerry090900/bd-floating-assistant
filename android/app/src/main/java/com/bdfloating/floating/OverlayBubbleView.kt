@@ -79,6 +79,12 @@ class OverlayBubbleView(context: Context) : View(context) {
     }
 
   private fun describeBubble(): String {
+    if (overlayMode == MODE_EDGE_HANDLE) {
+      return "BD Assistant edge handle. Tap or swipe inward to open, hold to talk, double tap for actions."
+    }
+    if (overlayMode == MODE_CHARACTER) {
+      return "BD Assistant character. Tap to open, double tap for actions, hold to talk."
+    }
     val state = when (statusState) {
       "thinking" -> "Thinking"
       "speaking" -> "Speaking"
@@ -102,6 +108,44 @@ class OverlayBubbleView(context: Context) : View(context) {
 
   val bubbleSizePx: Int
     get() = dp(bubbleSizeDp)
+
+  /**
+   * One of `bubble`, `edge_handle` or `character`
+   * (see `src/floating/overlayStyle.ts`). The window size follows it.
+   */
+  var overlayMode: String = MODE_BUBBLE
+    set(value) {
+      val next = when (value) {
+        MODE_EDGE_HANDLE, MODE_CHARACTER -> value
+        else -> MODE_BUBBLE
+      }
+      if (field != next) {
+        field = next
+        contentDescription = describeBubble()
+        requestLayout()
+        updateAnimator()
+        invalidate()
+      }
+    }
+
+  /** Height of the edge handle pill, 72 – 220 dp. */
+  var edgeHandleHeightDp: Int = EDGE_HANDLE_HEIGHT_DP
+    set(value) {
+      val next = value.coerceIn(EDGE_HANDLE_HEIGHT_MIN_DP, EDGE_HANDLE_HEIGHT_MAX_DP)
+      if (next != field) {
+        field = next
+        requestLayout()
+        invalidate()
+      }
+    }
+
+  /** Window width: the handle is a slim bar, the other styles are square. */
+  val windowWidthPx: Int
+    get() = if (overlayMode == MODE_EDGE_HANDLE) dp(EDGE_HANDLE_WIDTH_DP) else bubbleSizePx
+
+  /** Window height: the handle uses its own height setting. */
+  val windowHeightPx: Int
+    get() = if (overlayMode == MODE_EDGE_HANDLE) dp(edgeHandleHeightDp) else bubbleSizePx
 
   private val frame = RectF()
   private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -341,13 +385,18 @@ class OverlayBubbleView(context: Context) : View(context) {
     TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
 
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-    setMeasuredDimension(bubbleSizePx, bubbleSizePx)
+    setMeasuredDimension(windowWidthPx, windowHeightPx)
   }
 
   override fun onDraw(canvas: Canvas) {
     super.onDraw(canvas)
     val cx = width / 2f
     val cy = height / 2f
+
+    if (overlayMode == MODE_EDGE_HANDLE) {
+      drawEdgeHandle(canvas, cx, cy)
+      return
+    }
 
     val avatar = avatarDrawable
     if (avatar != null) {
@@ -417,6 +466,39 @@ class OverlayBubbleView(context: Context) : View(context) {
     if (pressed) {
       fillPaint.color = Color.argb(36, 0, 0, 0)
       canvas.drawCircle(cx, cy, radius, fillPaint)
+    }
+  }
+
+  /**
+   * A slim, translucent pill flush with the screen edge. The grip dots and the
+   * status dot are the only ink, so it stays quiet over a video.
+   */
+  private fun drawEdgeHandle(canvas: Canvas, cx: Float, cy: Float) {
+    val corner = min(width, dp(EDGE_HANDLE_CORNER_DP)).toFloat()
+    frame.set(0f, 0f, width.toFloat(), height.toFloat())
+    fillPaint.color = palette.surface
+    canvas.drawRoundRect(frame, corner, corner, fillPaint)
+    ringPaint.color = palette.border
+    ringPaint.strokeWidth = dp(1).toFloat()
+    canvas.drawRoundRect(frame, corner, corner, ringPaint)
+
+    // Three grip dots, then one status dot in the theme colour.
+    val dotRadius = dp(2).toFloat()
+    indicatorPaint.color = palette.textMuted
+    for (index in -1..1) {
+      canvas.drawCircle(cx, cy + index * dp(9), dotRadius, indicatorPaint)
+    }
+    indicatorPaint.color = when (statusState) {
+      "idle" -> palette.primary
+      "speaking" -> palette.success
+      else -> palette.info
+    }
+    val statusY = cy + dp(30)
+    val statusRadius = if (statusState == "idle") dp(3).toFloat() else dp(4).toFloat()
+    canvas.drawCircle(cx, statusY, statusRadius, indicatorPaint)
+    if (pressed) {
+      fillPaint.color = Color.argb(40, 0, 0, 0)
+      canvas.drawRoundRect(frame, corner, corner, fillPaint)
     }
   }
 
@@ -543,6 +625,17 @@ class OverlayBubbleView(context: Context) : View(context) {
     const val MIN_SIZE_DP = 44
     const val MAX_SIZE_DP = 76
     const val DEFAULT_SIZE_DP = 60
+
+    const val MODE_BUBBLE = "bubble"
+    const val MODE_EDGE_HANDLE = "edge_handle"
+    const val MODE_CHARACTER = "character"
+
+    /** Slim bar width on the screen edge. */
+    const val EDGE_HANDLE_WIDTH_DP = 22
+    const val EDGE_HANDLE_HEIGHT_DP = 132
+    const val EDGE_HANDLE_HEIGHT_MIN_DP = 72
+    const val EDGE_HANDLE_HEIGHT_MAX_DP = 220
+    private const val EDGE_HANDLE_CORNER_DP = 11
     private const val LOOP_MS = 1600L
   }
 }

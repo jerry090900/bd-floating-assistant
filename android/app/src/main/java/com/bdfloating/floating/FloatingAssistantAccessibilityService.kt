@@ -5,9 +5,12 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import kotlin.math.abs
+import kotlin.math.min
 
 /**
  * Optional screen reader. The floating bubble works fully without it.
@@ -298,8 +301,267 @@ class FloatingAssistantAccessibilityService : AccessibilityService() {
     return null
   }
 
+  // ---------------------------------------------------------------------------
+  // Multi-step agent helpers (Look -> Act -> Wait -> Verify)
+  // ---------------------------------------------------------------------------
+
+  /** What the agent sees right now. Node handles are not kept. */
+  data class AgentSnapshot(
+    val packageName: String?,
+    val labels: List<String>,
+    val hasEditable: Boolean,
+    val videoCount: Int,
+  )
+
+  /**
+   * Live look: read the active window's nodes before every step, so a target
+   * is never stale. Costs a few milliseconds and keeps no references.
+   */
+  fun agentSnapshot(): AgentSnapshot {
+    val root = runCatching { rootInActiveWindow }.getOrNull()
+      ?: return AgentSnapshot(null, emptyList(), false, 0)
+    val labels = ArrayList<String>()
+    var editable = false
+    var videos = 0
+    val queue = ArrayDeque<AccessibilityNodeInfo>()
+    queue.add(root)
+    var visited = 0
+    while (queue.isNotEmpty() && visited < MAX_NODES) {
+      val node = queue.removeFirst()
+      visited += 1
+      val text = node.text?.toString()?.trim().orEmpty()
+      val desc = node.contentDescription?.toString()?.trim().orEmpty()
+      val id = node.viewIdResourceName.orEmpty().lowercase()
+      if (text.isNotEmpty()) {
+        labels.add(text)
+      }
+      if (desc.isNotEmpty()) {
+        labels.add(desc)
+      }
+      val password = runCatching { node.isPassword }.getOrDefault(false)
+      if (!password && runCatching { node.isEditable }.getOrDefault(false)) {
+        editable = true
+      }
+      if (
+        id.contains("thumbnail") ||
+        id.contains("video") ||
+        text.contains(" views", ignoreCase = true) ||
+        desc.contains("views", ignoreCase = true)
+      ) {
+        videos += 1
+      }
+      for (index in 0 until node.childCount) {
+        runCatching { node.getChild(index) }.getOrNull()?.let { queue.add(it) }
+      }
+    }
+    return AgentSnapshot(
+      packageName = root.packageName?.toString(),
+      labels = labels.distinct().take(160),
+      hasEditable = editable,
+      videoCount = videos,
+    )
+  }
+
+  /**
+   * Tap the node whose text or description matches. ACTION_CLICK comes
+   * first (works even with the overlay on top); a guarded gesture is the
+   * fallback when no clickable parent exists.
+   */
+  fun clickByText(query: String): Boolean {
+    val clean = query.trim()
+    if (clean.isEmpty()) {
+      return false
+    }
+    val root = runCatching { rootInActiveWindow }.getOrNull() ?: return false
+    val target = findNodeByText(root, clean, 0) ?: return false
+    return clickNode(target)
+  }
+
+  /** Click a node or its closest clickable parent, else tap its centre. */
+  fun clickNode(node: AccessibilityNodeInfo): Boolean {
+    var current: AccessibilityNodeInfo? = node
+    for (step in 0 until 6) {
+      val candidate = current ?: break
+      val clickable = runCatching { candidate.isClickable }.getOrDefault(false)
+      if (clickable) {
+        val ok = runCatching {
+          candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }.getOrDefault(false)
+        if (ok) {
+          return true
+        }
+      }
+      current = runCatching { candidate.parent }.getOrNull()
+    }
+    val rect = Rect()
+    node.getBoundsInScreen(rect)
+    if (rect.width() <= 0 || rect.height() <= 0) {
+      return false
+    }
+    val metrics = resources.displayMetrics
+    val area = FloatingEdgeGuard.areaFor(
+      metrics.widthPixels,
+      metrics.heightPixels,
+      metrics.density,
+    )
+    val safe = FloatingEdgeGuard.keepOff(rect.centerX(), rect.centerY(), area)
+    return tapAt(safe.x, safe.y)
+  }
+
+  /** Fill the focused field, or the first editable field, with ACTION_SET_TEXT. */
+  fun typeTextIntoField(text: String): Boolean {
+    val clean = text.trim()
+    if (clean.isEmpty() || clean.length > 4000) {
+      return false
+    }
+    val focused = runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+    val target = focused ?: findEditableField() ?: return false
+    if (runCatching { target.isPassword }.getOrDefault(false)) {
+      // Privacy: never fill a password or OTP field.
+      return false
+    }
+    runCatching { target.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+    val bundle = Bundle().apply {
+      putCharSequence(
+        AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+        clean,
+      )
+    }
+    return runCatching {
+      target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, bundle)
+    }.getOrDefault(false)
+  }
+
+  /** Tap the first video result, so "start a video" really plays one. */
+  fun tapFirstVideo(snapshot: AgentSnapshot? = null): Boolean {
+    val root = runCatching { rootInActiveWindow }.getOrNull() ?: return false
+    val target = findVideoNode(root, 0)
+    if (target != null) {
+      return clickNode(target)
+    }
+    val metrics = resources.displayMetrics
+    val area = FloatingEdgeGuard.areaFor(
+      metrics.widthPixels,
+      metrics.heightPixels,
+      metrics.density,
+    )
+    val safe = FloatingEdgeGuard.keepOff(
+      area.width / 2,
+      (area.height * 0.42f).toInt(),
+      area,
+    )
+    return tapAt(safe.x, safe.y)
+  }
+
+  private fun findNodeByText(
+    node: AccessibilityNodeInfo,
+    query: String,
+    depth: Int,
+  ): AccessibilityNodeInfo? {
+    if (depth > MAX_DEPTH) {
+      return null
+    }
+    val text = node.text?.toString()?.trim().orEmpty()
+    val desc = node.contentDescription?.toString()?.trim().orEmpty()
+    if (labelMatches(text, query) || labelMatches(desc, query)) {
+      return node
+    }
+    for (index in 0 until node.childCount) {
+      val child = runCatching { node.getChild(index) }.getOrNull() ?: continue
+      val found = findNodeByText(child, query, depth + 1)
+      if (found != null) {
+        return found
+      }
+    }
+    return null
+  }
+
+  private fun findVideoNode(
+    node: AccessibilityNodeInfo,
+    depth: Int,
+  ): AccessibilityNodeInfo? {
+    if (depth > MAX_DEPTH) {
+      return null
+    }
+    val id = node.viewIdResourceName.orEmpty().lowercase()
+    val text = (
+      node.text?.toString().orEmpty() + " " +
+        node.contentDescription?.toString().orEmpty()
+      ).lowercase()
+    val clickable = runCatching { node.isClickable }.getOrDefault(false)
+    if (
+      clickable &&
+      (id.contains("thumbnail") ||
+        text.contains("views") ||
+        text.contains("watch") ||
+        id.contains("video"))
+    ) {
+      return node
+    }
+    for (index in 0 until node.childCount) {
+      val child = runCatching { node.getChild(index) }.getOrNull() ?: continue
+      val found = findVideoNode(child, depth + 1)
+      if (found != null) {
+        return found
+      }
+    }
+    return null
+  }
+
+  /** Exact match, then a part of the label, then one small typo. */
+  private fun labelMatches(value: String, query: String): Boolean {
+    if (value.isEmpty()) {
+      return false
+    }
+    val left = value.lowercase()
+    val right = query.lowercase()
+    if (left == right || left.contains(right)) {
+      return true
+    }
+    val limit = when {
+      right.length >= 7 -> 2
+      right.length >= 3 -> 1
+      else -> 0
+    }
+    return limit > 0 && nearWord(left, right) <= limit
+  }
+
+  /** Levenshtein distance, mirrored in `src/floating/fuzzy.ts`. */
+  private fun nearWord(a: String, b: String): Int {
+    if (a == b) {
+      return 0
+    }
+    if (a.isEmpty()) {
+      return b.length
+    }
+    if (b.isEmpty()) {
+      return a.length
+    }
+    if (abs(a.length - b.length) > 3) {
+      return 4
+    }
+    var previous = IntArray(b.length + 1) { it }
+    var current = IntArray(b.length + 1)
+    for (i in 1..a.length) {
+      current[0] = i
+      for (j in 1..b.length) {
+        val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+        current[j] = min(
+          min(previous[j] + 1, current[j - 1] + 1),
+          previous[j - 1] + cost,
+        )
+      }
+      val swap = previous
+      previous = current
+      current = swap
+    }
+    return previous[b.length]
+  }
+
   /** Single-finger tap gesture. Coordinates must already be edge-guarded. */
   fun tapAt(x: Int, y: Int): Boolean {
+    // The overlay window must not catch this tap, or the app below never sees it.
+    FloatingAssistantService.instance?.suspendTouchForGesture()
     val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
     val gesture = GestureDescription.Builder()
       .addStroke(GestureDescription.StrokeDescription(path, 0L, 60L))
