@@ -13,6 +13,8 @@ import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
+import android.os.SystemClock
+import android.provider.Settings
 import android.util.TypedValue
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -45,7 +47,8 @@ import kotlin.math.sin
 class OverlayBubbleView(context: Context) : View(context) {
 
   interface Listener {
-    fun onBubbleTap()
+    /** Single tap; `left` is true for the left half of the bubble. */
+    fun onBubbleTap(left: Boolean)
     fun onBubbleDoubleTap()
     fun onBubbleHoldStart()
     fun onBubbleHoldEnd()
@@ -77,6 +80,33 @@ class OverlayBubbleView(context: Context) : View(context) {
         invalidate()
       }
     }
+
+  /** Pet sheet state: one of the 12 pack states (idle by default). */
+  var petState: String = "idle"
+    set(value) {
+      val next = if (value in PetPackFormat.STATES) value else "idle"
+      if (field != next) {
+        field = next
+        petRenderer?.setState(next)
+        updateAnimator()
+        invalidate()
+      }
+    }
+
+  /**
+   * True when the bubble is snapped to the right edge, so the sprite is
+   * mirrored to face inward toward the screen.
+   */
+  var mirrored: Boolean = false
+    set(value) {
+      if (field != value) {
+        field = value
+        invalidate()
+      }
+    }
+
+  private var petRenderer: PetSpriteRenderer? = null
+  private var pendingTapLeft = false
 
   private fun describeBubble(): String {
     val state = when (statusState) {
@@ -160,7 +190,7 @@ class OverlayBubbleView(context: Context) : View(context) {
   private val singleTapRunnable = Runnable {
     if (!holding) {
       lastTapUpAt = 0L
-      listener?.onBubbleTap()
+      listener?.onBubbleTap(pendingTapLeft)
     }
   }
 
@@ -185,10 +215,23 @@ class OverlayBubbleView(context: Context) : View(context) {
     val old = avatarDrawable
     avatarDrawable = null
     recycleAvatarDrawable(old)
-    avatarDrawable = FloatingAssistantAvatar.loadCustomBubbleDrawable(
-      context,
-      FloatingAssistantAvatar.CUSTOM_BUBBLE_PX,
-    )
+    petRenderer?.release()
+    petRenderer = null
+    when (PetPackManager.bubbleMode(context)) {
+      PetPackFormat.MODE_PACK -> {
+        // Only the active state's sheet is decoded (max 256 px per frame).
+        petRenderer = PetSpriteRenderer(PetPackManager.activePackDir(context)).also {
+          it.setState(petState)
+        }
+      }
+      PetPackFormat.MODE_IMAGE -> {
+        avatarDrawable = FloatingAssistantAvatar.loadCustomBubbleDrawable(
+          context,
+          FloatingAssistantAvatar.CUSTOM_BUBBLE_PX,
+        )
+      }
+      else -> Unit
+    }
     if (isAttachedToWindow && visibility == View.VISIBLE) {
       startAvatarAnimation()
     }
@@ -196,8 +239,8 @@ class OverlayBubbleView(context: Context) : View(context) {
     invalidate()
   }
 
-  /** True when the user picked their own image. */
-  fun hasCustomAvatar(): Boolean = avatarDrawable != null
+  /** True when the bubble shows a pet pack or the user's own image. */
+  fun hasCustomAvatar(): Boolean = avatarDrawable != null || petRenderer?.hasFrames() == true
 
   /** Play the GIF only while the bubble is on screen. */
   fun startAvatarAnimation() {
@@ -221,10 +264,31 @@ class OverlayBubbleView(context: Context) : View(context) {
   fun releaseAvatar() {
     stopAnimator()
     stopAvatarAnimation()
+    petRenderer?.release()
+    petRenderer = null
     val old = avatarDrawable
     avatarDrawable = null
     recycleAvatarDrawable(old)
   }
+
+  /** Android Reduce Motion (`ANIMATOR_DURATION_SCALE == 0`) pauses frames. */
+  private fun animationsAllowed(): Boolean {
+    return try {
+      Settings.Global.getFloat(
+        context.contentResolver,
+        Settings.Global.ANIMATOR_DURATION_SCALE,
+        1f,
+      ) != 0f
+    } catch (_: Throwable) {
+      true
+    }
+  }
+
+  private fun isBubbleVisibleNow(): Boolean =
+    isAttachedToWindow &&
+      visibility == View.VISIBLE &&
+      windowVisibility == View.VISIBLE &&
+      screenOn
 
   private fun recycleAvatarDrawable(drawable: Drawable?) {
     if (drawable == null) {
@@ -249,12 +313,17 @@ class OverlayBubbleView(context: Context) : View(context) {
   // ---------------------------------------------------------------------------
 
   private fun updateAnimator() {
-    val shouldRun = isAttachedToWindow &&
-      visibility == View.VISIBLE &&
-      windowVisibility == View.VISIBLE &&
-      screenOn &&
-      avatarDrawable == null &&
-      statusState != "idle"
+    val visible = isBubbleVisibleNow()
+    val packActive = petRenderer?.hasFrames() == true
+    val shouldRun = if (packActive) {
+      // Pet pack frames pause when hidden, screen off or Reduce Motion is on.
+      visible && animationsAllowed()
+    } else {
+      visible &&
+        avatarDrawable == null &&
+        statusState != "idle" &&
+        animationsAllowed()
+    }
     if (shouldRun) {
       startAnimator()
     } else {
@@ -272,7 +341,14 @@ class OverlayBubbleView(context: Context) : View(context) {
       repeatMode = ValueAnimator.RESTART
       addUpdateListener { animation ->
         phase = animation.animatedValue as Float
-        invalidate()
+        val pet = petRenderer
+        if (pet != null && pet.hasFrames()) {
+          if (pet.advance(SystemClock.uptimeMillis())) {
+            invalidate()
+          }
+        } else {
+          invalidate()
+        }
       }
       start()
     }
@@ -348,6 +424,19 @@ class OverlayBubbleView(context: Context) : View(context) {
     super.onDraw(canvas)
     val cx = width / 2f
     val cy = height / 2f
+
+    val pet = petRenderer
+    if (pet != null && pet.hasFrames()) {
+      val inset = dp(2).toFloat()
+      frame.set(inset, inset, width - inset, height - inset)
+      if (pet.draw(canvas, frame, mirrored)) {
+        if (pressed) {
+          fillPaint.color = Color.argb(48, 0, 0, 0)
+          canvas.drawRoundRect(frame, dp(12).toFloat(), dp(12).toFloat(), fillPaint)
+        }
+        return
+      }
+    }
 
     val avatar = avatarDrawable
     if (avatar != null) {
@@ -501,6 +590,7 @@ class OverlayBubbleView(context: Context) : View(context) {
         } else {
           lastRawX = event.rawX
           lastRawY = event.rawY
+          pendingTapLeft = event.x < width / 2f
           lastTapUpAt = System.currentTimeMillis()
           removeCallbacks(singleTapRunnable)
           postDelayed(singleTapRunnable, doubleTapTimeout)
@@ -535,7 +625,7 @@ class OverlayBubbleView(context: Context) : View(context) {
 
   override fun performClick(): Boolean {
     super.performClick()
-    listener?.onBubbleTap()
+    listener?.onBubbleTap(pendingTapLeft)
     return true
   }
 

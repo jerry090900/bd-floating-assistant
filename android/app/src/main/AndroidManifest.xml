@@ -101,6 +101,17 @@
         </intent-filter>
       </service>
 
+      <!-- Share exported pet pack .zip files from the private app cache. -->
+      <provider
+        android:name="androidx.core.content.FileProvider"
+        android:authorities="${applicationId}.petfiles"
+        android:exported="false"
+        android:grantUriPermissions="true">
+        <meta-data
+          android:name="android.support.FILE_PROVIDER_PATHS"
+          android:resource="@xml/pet_file_paths" />
+      </provider>
+
       <!-- User-initiated overlay foreground service (not exported). -->
       <service
         android:name=".floating.FloatingAssistantService"

@@ -30,6 +30,7 @@ export interface FloatingAssistantNativeModule {
   sendPlaybackStopped(requestId: string): void;
   sendAskFailed(requestId: string, message: string): void;
   setBubbleState(state: string): void;
+  setPetState(state: string): void;
   performDailyAction(kind: string, argsJson?: string): void;
   setModelLabel(label: string): void;
   showStatus(message: string, isError: boolean): void;
@@ -226,6 +227,11 @@ export const floatingBridge = {
 
   setBubbleState(state: string): void {
     getNative()?.setBubbleState(state);
+  },
+
+  /** Play a short pet reaction such as `special` (persona switched). */
+  setPetState(state: string): void {
+    getNative()?.setPetState(state);
   },
 
   /** Run one local daily intent (timer, alarm, reminder, link, draft). */

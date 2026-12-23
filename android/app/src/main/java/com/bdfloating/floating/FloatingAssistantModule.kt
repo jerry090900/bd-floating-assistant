@@ -18,6 +18,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.BaseActivityEventListener
 import com.facebook.react.bridge.Promise
@@ -28,7 +29,10 @@ import com.facebook.react.bridge.WritableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.facebook.react.modules.core.PermissionAwareActivity
 import com.facebook.react.modules.core.PermissionListener
+import java.io.File
 import java.io.FileOutputStream
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.roundToInt
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
@@ -49,6 +53,9 @@ class FloatingAssistantModule(
   private val storageExecutor = Executors.newSingleThreadExecutor()
 
   private var pendingImagePick: Promise? = null
+  private var pendingPetZip: Promise? = null
+  private var pendingPetPng: Promise? = null
+  private var pendingPetPngMultiple = false
   private var pendingPersonaSave: Promise? = null
   private var pendingPersonaJson = ""
   private var pendingPersonaOpen: Promise? = null
@@ -64,6 +71,8 @@ class FloatingAssistantModule(
         REQUEST_PICK_BUBBLE_IMAGE -> finishImagePick(resultCode, data)
         REQUEST_SAVE_PERSONA -> finishPersonaSave(resultCode, data)
         REQUEST_OPEN_PERSONA -> finishPersonaOpen(resultCode, data)
+        REQUEST_PICK_PET_ZIP -> finishPetZipPick(resultCode, data)
+        REQUEST_PICK_PET_PNG -> finishPetPngPick(resultCode, data)
       }
     }
   }
@@ -346,6 +355,335 @@ class FloatingAssistantModule(
     mainHandler.post { FloatingAssistantService.instance?.setBubbleState(clean) }
   }
 
+  /** Short pet reaction from JS, for example `special` when a persona changes. */
+  @ReactMethod
+  fun setPetState(state: String?) {
+    val clean = state?.trim().orEmpty()
+    if (clean.isEmpty()) {
+      return
+    }
+    mainHandler.post { FloatingAssistantService.instance?.playPetStateFromHost(clean) }
+  }
+
+  private fun refreshPetBubbleOnMain() {
+    mainHandler.post { FloatingAssistantService.instance?.refreshBubbleAvatar() }
+  }
+
+  /** Pick a `.zip` pet pack, validate it in staging and install it. */
+  @ReactMethod
+  fun importPetPackZip(promise: Promise) {
+    if (pendingPetZip != null) {
+      promise.resolve("")
+      return
+    }
+    val activity = reactContext.currentActivity
+    if (activity == null) {
+      promise.resolve("")
+      return
+    }
+    pendingPetZip = promise
+    try {
+      val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = "*/*"
+        putExtra(
+          Intent.EXTRA_MIME_TYPES,
+          arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"),
+        )
+      }
+      activity.startActivityForResult(intent, REQUEST_PICK_PET_ZIP)
+    } catch (_: Throwable) {
+      pendingPetZip = null
+      promise.resolve(
+        JSONObject().apply {
+          put("ok", false)
+          put("error", "No file picker is available.")
+        }.toString(),
+      )
+    }
+  }
+
+  /** Pick one sheet PNG or several frame PNGs for the Pet Pack Studio. */
+  @ReactMethod
+  fun pickPetPng(multiple: Boolean, promise: Promise) {
+    if (pendingPetPng != null) {
+      promise.resolve("[]")
+      return
+    }
+    val activity = reactContext.currentActivity
+    if (activity == null) {
+      promise.resolve("[]")
+      return
+    }
+    pendingPetPng = promise
+    pendingPetPngMultiple = multiple
+    try {
+      val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = "image/png"
+        if (multiple) {
+          putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+      }
+      activity.startActivityForResult(intent, REQUEST_PICK_PET_PNG)
+    } catch (_: Throwable) {
+      pendingPetPng = null
+      pendingPetPngMultiple = false
+      promise.resolve("[]")
+    }
+  }
+
+  @ReactMethod
+  fun listPetPacks(promise: Promise) {
+    storageExecutor.execute {
+      val result = try {
+        PetPackManager.listPacksJson(reactContext)
+      } catch (_: Throwable) {
+        "[]"
+      }
+      promise.resolve(result)
+    }
+  }
+
+  @ReactMethod
+  fun getPetActive(promise: Promise) {
+    promise.resolve(
+      try {
+        PetPackManager.activeJson(reactContext)
+      } catch (_: Throwable) {
+        "{}"
+      },
+    )
+  }
+
+  @ReactMethod
+  fun setPetMode(mode: String?, promise: Promise) {
+    val clean = mode?.trim().orEmpty()
+    storageExecutor.execute {
+      val ok = try {
+        PetPackManager.setMode(reactContext, clean)
+      } catch (_: Throwable) {
+        false
+      }
+      if (ok) {
+        refreshPetBubbleOnMain()
+      }
+      promise.resolve(ok)
+    }
+  }
+
+  @ReactMethod
+  fun activatePetPack(packId: String?, promise: Promise) {
+    val id = packId?.trim().orEmpty()
+    storageExecutor.execute {
+      val ok = try {
+        PetPackManager.activatePack(reactContext, id)
+      } catch (_: Throwable) {
+        false
+      }
+      if (ok) {
+        refreshPetBubbleOnMain()
+      }
+      promise.resolve(ok)
+    }
+  }
+
+  @ReactMethod
+  fun deletePetPack(packId: String?, promise: Promise) {
+    val id = packId?.trim().orEmpty()
+    storageExecutor.execute {
+      val ok = try {
+        PetPackManager.deletePack(reactContext, id)
+      } catch (_: Throwable) {
+        false
+      }
+      if (ok) {
+        refreshPetBubbleOnMain()
+      }
+      promise.resolve(ok)
+    }
+  }
+
+  @ReactMethod
+  fun getPetStore(packId: String?, promise: Promise) {
+    val id = packId?.trim().orEmpty()
+    storageExecutor.execute {
+      val result = try {
+        PetPackManager.readStoreJson(reactContext, id)
+      } catch (_: Throwable) {
+        ""
+      }
+      promise.resolve(result)
+    }
+  }
+
+  @ReactMethod
+  fun buildPetPack(requestJson: String?, promise: Promise) {
+    val body = requestJson ?: ""
+    storageExecutor.execute {
+      val result = try {
+        PetPackManager.buildFromStudio(reactContext, body)
+      } catch (t: Throwable) {
+        JSONObject().apply {
+          put("ok", false)
+          put("error", t.message ?: "Could not build the pet pack.")
+        }.toString()
+      }
+      val ok = runCatching { JSONObject(result).optBoolean("ok", false) }.getOrDefault(false)
+      if (ok) {
+        refreshPetBubbleOnMain()
+      }
+      promise.resolve(result)
+    }
+  }
+
+  /** Zip `pets/<id>/` into `<id>-pack.zip` and open Android's share sheet. */
+  @ReactMethod
+  fun exportPetPackZip(packId: String?, promise: Promise) {
+    val id = packId?.trim().orEmpty()
+    storageExecutor.execute {
+      val outcome = try {
+        PetPackManager.exportZip(reactContext, id)
+      } catch (t: Throwable) {
+        PetPackManager.ZipOutcome(false, t.message ?: "Could not export the pack.", null)
+      }
+      val file = outcome.file
+      if (!outcome.ok || file == null) {
+        promise.resolve(
+          JSONObject().apply {
+            put("ok", false)
+            put("error", outcome.error ?: "Could not export the pack.")
+          }.toString(),
+        )
+        return@execute
+      }
+      val shared = shareZipFile(file)
+      promise.resolve(
+        JSONObject().apply {
+          put("ok", true)
+          put("path", file.absolutePath)
+          put("shared", shared)
+        }.toString(),
+      )
+    }
+  }
+
+  private fun shareZipFile(file: File): Boolean {
+    val activity = reactContext.currentActivity ?: return false
+    mainHandler.post {
+      try {
+        val uri = FileProvider.getUriForFile(
+          reactContext,
+          "${reactContext.packageName}.petfiles",
+          file,
+        )
+        val send = Intent(Intent.ACTION_SEND).apply {
+          type = "application/zip"
+          putExtra(Intent.EXTRA_STREAM, uri)
+          putExtra(Intent.EXTRA_SUBJECT, file.name)
+          clipData = ClipData.newUri(reactContext.contentResolver, file.name, uri)
+          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        activity.startActivity(Intent.createChooser(send, "Share or save pet pack"))
+      } catch (_: Throwable) {
+        // The .zip is still saved in the app cache.
+      }
+    }
+    return true
+  }
+
+  private fun finishPetZipPick(resultCode: Int, data: Intent?) {
+    val promise = pendingPetZip ?: return
+    pendingPetZip = null
+    val uri = data?.data
+    if (resultCode != Activity.RESULT_OK || uri == null) {
+      promise.resolve("")
+      return
+    }
+    storageExecutor.execute {
+      val result = try {
+        reactContext.contentResolver.openInputStream(uri)?.use { input ->
+          PetPackManager.importZip(reactContext, input)
+        } ?: JSONObject().apply {
+          put("ok", false)
+          put("error", "Could not open the .zip file.")
+        }.toString()
+      } catch (t: Throwable) {
+        JSONObject().apply {
+          put("ok", false)
+          put("error", t.message ?: "Could not read the .zip file.")
+        }.toString()
+      }
+      val ok = runCatching { JSONObject(result).optBoolean("ok", false) }.getOrDefault(false)
+      if (ok) {
+        refreshPetBubbleOnMain()
+      }
+      promise.resolve(result)
+    }
+  }
+
+  private fun finishPetPngPick(resultCode: Int, data: Intent?) {
+    val promise = pendingPetPng ?: return
+    pendingPetPng = null
+    val multiple = pendingPetPngMultiple
+    pendingPetPngMultiple = false
+    if (resultCode != Activity.RESULT_OK || data == null) {
+      promise.resolve("[]")
+      return
+    }
+    val uris = ArrayList<Uri>()
+    val clip = data.clipData
+    if (multiple && clip != null) {
+      for (index in 0 until clip.itemCount) {
+        val itemUri = clip.getItemAt(index).uri
+        if (itemUri != null) {
+          uris.add(itemUri)
+        }
+      }
+    }
+    if (uris.isEmpty()) {
+      data.data?.let { uris.add(it) }
+    }
+    if (uris.isEmpty()) {
+      promise.resolve("[]")
+      return
+    }
+    storageExecutor.execute {
+      val result = JSONArray()
+      for (uri in uris) {
+        try {
+          val name = displayNameForUri(uri)
+          val described = reactContext.contentResolver.openInputStream(uri)?.use { input ->
+            PetPackManager.savePickedPng(reactContext, input, name)
+          }
+          if (described != null) {
+            result.put(described)
+          }
+        } catch (_: Throwable) {
+          // Skip one unreadable file; the other picks still work.
+        }
+      }
+      promise.resolve(result.toString())
+    }
+  }
+
+  private fun displayNameForUri(uri: Uri): String {
+    return try {
+      reactContext.contentResolver
+        .query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+        ?.use { cursor ->
+          if (cursor.moveToFirst()) {
+            val index = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+            if (index >= 0) cursor.getString(index) ?: "image.png" else "image.png"
+          } else {
+            "image.png"
+          }
+        } ?: uri.lastPathSegment ?: "image.png"
+    } catch (_: Throwable) {
+      uri.lastPathSegment ?: "image.png"
+    }
+  }
+
   @ReactMethod
   fun setModelLabel(label: String?) {
     val text = label?.trim().orEmpty()
@@ -571,6 +909,9 @@ class FloatingAssistantModule(
       val gif = FloatingAssistantAvatar.customBubbleGifFile(reactContext)
       (!still.exists() || still.delete()) && (!gif.exists() || gif.delete())
     }.getOrDefault(false)
+    if (removed) {
+      runCatching { PetPackManager.setMode(reactContext, PetPackFormat.MODE_RING) }
+    }
     mainHandler.post { FloatingAssistantService.instance?.refreshBubbleAvatar() }
     promise.resolve(removed)
   }
@@ -746,7 +1087,12 @@ class FloatingAssistantModule(
       promise.resolve(false)
       return
     }
-    promise.resolve(saveBubbleImage(uri))
+    val saved = saveBubbleImage(uri)
+    if (saved) {
+      // A picked PNG/GIF switches the bubble to Single PNG/GIF mode.
+      runCatching { PetPackManager.setMode(reactContext, PetPackFormat.MODE_IMAGE) }
+    }
+    promise.resolve(saved)
     mainHandler.post { FloatingAssistantService.instance?.refreshBubbleAvatar() }
   }
 
@@ -906,6 +1252,8 @@ class FloatingAssistantModule(
     private const val REQUEST_PICK_BUBBLE_IMAGE = 4204
     private const val REQUEST_SAVE_PERSONA = 4205
     private const val REQUEST_OPEN_PERSONA = 4206
+    private const val REQUEST_PICK_PET_ZIP = 4207
+    private const val REQUEST_PICK_PET_PNG = 4208
     private const val MAX_PERSONA_BYTES = 64 * 1024
   }
 }

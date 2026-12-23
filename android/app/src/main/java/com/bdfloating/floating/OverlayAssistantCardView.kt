@@ -5,10 +5,12 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.Editable
 import android.text.InputType
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.TextPaint
+import android.text.TextWatcher
 import android.text.method.LinkMovementMethod
 import android.text.style.ClickableSpan
 import android.util.TypedValue
@@ -58,6 +60,8 @@ class OverlayAssistantCardView(
     fun onScreenActionCancelled()
     fun onCollapse()
     fun onClose()
+    /** True while the prompt field has text, so the pet shows attention. */
+    fun onTypingChanged(typing: Boolean)
   }
 
   private val density = resources.displayMetrics.density
@@ -251,6 +255,13 @@ class OverlayAssistantCardView(
           false
         }
       }
+      addTextChangedListener(object : TextWatcher {
+        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+          callbacks.onTypingChanged(!s.isNullOrEmpty())
+        }
+        override fun afterTextChanged(s: Editable?) {}
+      })
     }
     inputRow.addView(input, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
     sendButton = makeTextButton("Send", isPrimary = true) { onSendOrStop() }

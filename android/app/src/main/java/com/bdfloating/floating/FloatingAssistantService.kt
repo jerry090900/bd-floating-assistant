@@ -96,6 +96,8 @@ class FloatingAssistantService :
     private const val TUCK_ALPHA = 0.35f
     private const val TUCK_SIZE_DP = OverlayBubbleView.MIN_SIZE_DP
     private const val REQUEST_OPEN_APP = 71
+    /** Sleep state after this long without bubble activity. */
+    private const val PET_IDLE_SLEEP_MS = 30_000L
     /** Leftover mood tags from older saved replies are never shown. */
     private val TAG_PATTERN = Regex(
       "\\[(?:happy|sad|angry|teasing|playful|excited|sleepy|sleeping|bored|surprised|shy|love|neutral|thinking|speaking|idle|error)]",
@@ -156,6 +158,16 @@ class FloatingAssistantService :
   private var bubbleDragging = false
   /** True while the bubble is tucked small and quiet over a fullscreen app. */
   private var fullscreenTucked = false
+
+  // Pet pack state layer: 12 states with short reactions over a base state.
+  private var typingInCard = false
+  private var petStateTransient = ""
+  private var petStateTransientUntil = 0L
+  private var petLastActiveAt = 0L
+  private val petTickRunnable = Runnable {
+    refreshPetVisualState()
+    schedulePetTick()
+  }
   private var lastImeBottom = 0
   /** Hold-to-talk and card-minimized asks speak the reply instead of opening. */
   private var speakReplyWhenDone = false
@@ -301,6 +313,12 @@ class FloatingAssistantService :
     instance = this
     windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
     readBubbleAppearance()
+    if (PetPackManager.bubbleMode(this) == PetPackFormat.MODE_PACK) {
+      PetPackManager.ensureDefaultPack(this)
+      if (PetPackManager.activePackId(this).isEmpty()) {
+        PetPackManager.activatePack(this, PetPackFormat.DEFAULT_PACK_ID)
+      }
+    }
     restoreTranscript()
     createNotificationChannel()
     // Build the launchable app index once, in the background, so "open
@@ -603,7 +621,11 @@ class FloatingAssistantService :
       windowManager.addView(bubble, params)
       bubbleView = bubble
       bubbleParams = params
+      updateBubbleMirror(bubble, params, bounds)
       scheduleFullscreenCheck()
+      schedulePetTick()
+      markPetActivity()
+      playPetReaction("wave", 1200L)
       true
     } catch (_: Throwable) {
       bubbleView = null
@@ -691,14 +713,21 @@ class FloatingAssistantService :
    * Rule mirrored in `src/floating/minimizedReply.ts` and
    * `src/floating/bubbleTap.ts`.
    */
-  override fun onBubbleTap() {
+  override fun onBubbleTap(left: Boolean) {
     if (quickMenuShown) {
       hideQuickMenu()
       return
     }
-    if (bubbleView?.statusState == "speaking" || tts?.isSpeaking() == true) {
+    markPetActivity()
+    val speaking = bubbleView?.statusState == "speaking" || tts?.isSpeaking() == true
+    if (speaking) {
       stopSpeechFromTap()
       return
+    }
+    // Left half -> tapLeft, right half -> tapRight, only while silent.
+    if (!isGenerating) {
+      playPetReaction(if (left) "tapLeft" else "tapRight", 400L)
+      PetPackManager.recordBond(this, "tap")
     }
     toggleCard()
   }
@@ -709,20 +738,25 @@ class FloatingAssistantService :
       hideQuickMenu()
       return
     }
+    markPetActivity()
     showQuickMenu()
   }
 
   /** Press and hold: read the screen and start live voice captions. */
   override fun onBubbleHoldStart() {
     hideQuickMenu()
+    markPetActivity()
+    playPetReaction("special", 1200L)
     startHoldCapture()
   }
 
   override fun onBubbleHoldEnd() {
+    markPetActivity()
     finishHoldCapture(send = true)
   }
 
   override fun onBubbleHoldCancel() {
+    markPetActivity()
     finishHoldCapture(send = false)
   }
 
@@ -751,6 +785,7 @@ class FloatingAssistantService :
 
   override fun onBubbleDragStart(rawX: Float, rawY: Float) {
     hideQuickMenu()
+    markPetActivity()
     bubbleDragging = true
     snapAnimator?.cancel()
     snapAnimator = null
@@ -772,7 +807,10 @@ class FloatingAssistantService :
       bounds.height,
       size,
     )
-    bubbleView?.let { updateViewLayoutSafely(it, params) }
+    bubbleView?.let {
+      updateViewLayoutSafely(it, params)
+      updateBubbleMirror(it, params, bounds)
+    }
     if (petPillView != null) {
       positionPetPill()
     }
@@ -789,6 +827,16 @@ class FloatingAssistantService :
     if (petPillView != null) {
       mainHandler.post { positionPetPill() }
     }
+  }
+
+  /** Mirror the pet on the right edge so it faces inward toward the screen. */
+  private fun updateBubbleMirror(
+    view: OverlayBubbleView,
+    params: WindowManager.LayoutParams,
+    bounds: ScreenBounds,
+  ) {
+    val size = view.bubbleSizePx
+    view.mirrored = params.x + size / 2 > bounds.width / 2
   }
 
   private fun snapBubble(animate: Boolean) {
@@ -815,6 +863,7 @@ class FloatingAssistantService :
       params.x = targetX
       params.y = targetY
       updateViewLayoutSafely(view, params)
+      updateBubbleMirror(view, params, bounds)
       return
     }
 
@@ -828,6 +877,7 @@ class FloatingAssistantService :
         current.x = FloatingAssistantGeometry.lerp(startX, targetX, fraction)
         current.y = FloatingAssistantGeometry.lerp(startY, targetY, fraction)
         updateViewLayoutSafely(view, current)
+        updateBubbleMirror(view, current, bounds)
       }
     }
     snapAnimator = animator
@@ -1157,6 +1207,7 @@ class FloatingAssistantService :
       size,
     )
     snapBubble(animate = true)
+    refreshPetVisualState()
     if (petPillView != null) {
       positionPetPill()
     }
@@ -1344,6 +1395,8 @@ class FloatingAssistantService :
     cardParams = params
     cardShown = true
     hidePetPill(fade = false)
+    markPetActivity()
+    refreshPetVisualState()
     view.requestApplyInsets()
   }
 
@@ -1356,7 +1409,10 @@ class FloatingAssistantService :
     }
     cardShown = false
     cardParams = null
+    typingInCard = false
     lastImeBottom = 0
+    markPetActivity()
+    refreshPetVisualState()
     refreshPetPill()
   }
 
@@ -1468,7 +1524,14 @@ class FloatingAssistantService :
   // ---------------------------------------------------------------------------
 
   override fun onSend(prompt: String) {
+    typingInCard = false
     startAsk(prompt)
+  }
+
+  override fun onTypingChanged(typing: Boolean) {
+    typingInCard = typing
+    markPetActivity()
+    refreshPetVisualState()
   }
 
   private fun startAsk(prompt: String, speakWhenDone: Boolean = false) {
@@ -1708,6 +1771,9 @@ class FloatingAssistantService :
         putString("reply", reply)
       },
     )
+    // Reply pinned to notes: dance.
+    markPetActivity()
+    playPetReaction("dance", 1600L)
   }
 
   override fun onCycleModel() {
@@ -2263,6 +2329,9 @@ class FloatingAssistantService :
     cardView?.setReplyText(buildTranscriptText())
     cardView?.updatePlayback(0.0, 0.0, false)
     setBubbleStateInternal("idle")
+    markPetActivity()
+    PetPackManager.recordBond(this, "answer")
+    playPetReaction("notification", 1500L)
     // A minimized ask (hold-to-talk, or the user collapsed the card while
     // thinking) speaks the answer and never re-opens the card.
     val speakAloud = speakReplyWhenDone || !cardShown
@@ -2305,6 +2374,7 @@ class FloatingAssistantService :
     cardView?.setReplyText(buildTranscriptText())
     cardView?.updatePlayback(0.0, 0.0, false)
     setBubbleStateInternal("idle")
+    playPetReaction("error", 1800L)
     // A closed card never shows error text over another app.
     if (!cardShown) {
       showPetPillHint(text)
@@ -2317,8 +2387,83 @@ class FloatingAssistantService :
 
   fun markPlaybackStopped() {
     cardView?.updatePlayback(0.0, 0.0, false)
+    markPetActivity()
+    refreshPetVisualState()
     // Speech is over: clear the activity pill.
     refreshPetPill()
+  }
+
+  // ---------------------------------------------------------------------------
+  // Pet pack 12-state model (mirror of src/pets/petStateMachine.ts)
+  // ---------------------------------------------------------------------------
+
+  private fun markPetActivity() {
+    petLastActiveAt = SystemClock.elapsedRealtime()
+  }
+
+  private fun schedulePetTick() {
+    mainHandler.removeCallbacks(petTickRunnable)
+    if (!bubbleHidden && bubbleView != null && !shuttingDown) {
+      mainHandler.postDelayed(petTickRunnable, 1000L)
+    }
+  }
+
+  private fun computeBasePetState(): String {
+    if (fullscreenTucked || bubbleHidden) {
+      return "sleep"
+    }
+    val bubbleState = bubbleView?.statusState
+    if (
+      isGenerating ||
+      bubbleState == "thinking" ||
+      bubbleState == "searching" ||
+      bubbleState == "reading" ||
+      characterState == FloatingAssistantAvatar.STATE_READING
+    ) {
+      return "thinking"
+    }
+    if (bubbleState == "speaking" || tts?.isSpeaking() == true) {
+      return "working"
+    }
+    if (cardShown || typingInCard) {
+      return "attention"
+    }
+    val now = SystemClock.elapsedRealtime()
+    if (petLastActiveAt > 0L && now - petLastActiveAt > PET_IDLE_SLEEP_MS) {
+      return "sleep"
+    }
+    return "idle"
+  }
+
+  private fun refreshPetVisualState() {
+    val base = computeBasePetState()
+    val now = SystemClock.elapsedRealtime()
+    val transient = petStateTransient
+    if (transient.isNotEmpty() && now >= petStateTransientUntil) {
+      petStateTransient = ""
+    }
+    val active = petStateTransient
+    val state = if (
+      active.isNotEmpty() &&
+      now < petStateTransientUntil &&
+      base != "thinking" &&
+      base != "working"
+    ) {
+      active
+    } else {
+      base
+    }
+    bubbleView?.petState = state
+  }
+
+  private fun playPetReaction(state: String, durationMs: Long) {
+    if (state !in PetPackFormat.STATES) {
+      return
+    }
+    petStateTransient = state
+    petStateTransientUntil = SystemClock.elapsedRealtime() + durationMs
+    refreshPetVisualState()
+    schedulePetTick()
   }
 
   fun setBubbleState(state: String) {
@@ -2337,6 +2482,8 @@ class FloatingAssistantService :
     val changed = bubbleView?.statusState != clean
     bubbleView?.statusState = clean
     setCharacterStateInternal(clean)
+    markPetActivity()
+    refreshPetVisualState()
     updateFullscreenTuckState()
     refreshPetPill()
     if (changed || state == "idle") {
@@ -2363,6 +2510,7 @@ class FloatingAssistantService :
           params.width = size
           params.height = size
           updateViewLayoutSafely(view, params)
+          refreshPetVisualState()
         }
       }
       return
@@ -2388,6 +2536,10 @@ class FloatingAssistantService :
 
   fun showStatusFromHost(message: String, isError: Boolean) {
     cardView?.setStatus(message, isError)
+    if (isError) {
+      markPetActivity()
+      playPetReaction("error", 1800L)
+    }
   }
 
   /** Web search mode: "off", "auto" or "on". Auto is the default. */
@@ -2493,16 +2645,51 @@ class FloatingAssistantService :
     getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
       .getBoolean(KEY_SCREEN_ACTIONS, false)
 
-  /** Reload the bubble image after the user picked or reset it in the app. */
+  /** Reload the bubble image or pet pack after the user changed it in the app. */
   fun refreshBubbleAvatar() {
-    mainHandler.post { bubbleView?.refreshAvatar() }
+    mainHandler.post {
+      bubbleView?.refreshAvatar()
+      markPetActivity()
+      refreshPetVisualState()
+    }
+  }
+
+  /** Short pet reaction from the host, for example `special` on persona switch. */
+  fun playPetStateFromHost(state: String) {
+    mainHandler.post {
+      val clean = state.trim()
+      val duration = when (clean) {
+        "wave" -> 1200L
+        "dance" -> 1600L
+        "special" -> 1200L
+        "notification" -> 1500L
+        "tapLeft", "tapRight" -> 400L
+        "working" -> 2500L
+        "error" -> 1800L
+        else -> 0L
+      }
+      if (duration > 0L) {
+        markPetActivity()
+        playPetReaction(clean, duration)
+      }
+    }
   }
 
   /** Run one local daily intent (timer, alarm, reminder, link, draft). */
   fun performDailyActionFromHost(kind: String, argsJson: String) {
     mainHandler.post {
+      markPetActivity()
+      playPetReaction("working", 1200L)
       val result = FloatingDailyIntentLauncher.launch(this, kind, argsJson)
       cardView?.setStatus(result, false)
+      // Task done: dance briefly; a reminder shows the notification pose.
+      mainHandler.postDelayed({
+        if (!shuttingDown) {
+          markPetActivity()
+          val reaction = if (kind.trim().lowercase() == "reminder") "notification" else "dance"
+          playPetReaction(reaction, 1600L)
+        }
+      }, 1200L)
     }
   }
 
@@ -2643,6 +2830,8 @@ class FloatingAssistantService :
 
   private fun removeAllOverlayViews() {
     shuttingDown = true
+    mainHandler.removeCallbacks(petTickRunnable)
+    petStateTransient = ""
     snapAnimator?.cancel()
     snapAnimator = null
     hideQuickMenu()

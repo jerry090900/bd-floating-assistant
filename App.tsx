@@ -82,6 +82,7 @@ import {
   FloatingThemeColors,
 } from './src/floating/tokens';
 import type { FloatingThemeMode } from './src/floating/types';
+import { PetPackStudio } from './src/pets/PetPackStudio';
 
 interface ActionButtonProps {
   label: string;
@@ -436,6 +437,9 @@ function ControlScreen(): React.JSX.Element {
       };
       useFloatingStore.getState().setSettings(nextSettings);
       await persistSettings(useFloatingStore.getState().settings);
+      if (isFloatingNativeAvailable()) {
+        floatingBridge.setPetState('special');
+      }
       setStatusMessage(`Persona: ${preset.name}.`);
     },
     [personaState, setStatusMessage],
@@ -1350,6 +1354,17 @@ function ControlScreen(): React.JSX.Element {
             variant="danger"
             disabled={!nativeStatus.overlayRunning}
           />
+        </View>
+
+        <View
+          style={[
+            styles.card,
+            { backgroundColor: colors.surface, borderColor: colors.border },
+          ]}>
+          <Text style={[styles.cardTitle, { color: colors.text }]}>
+            Pet Pack Studio
+          </Text>
+          <PetPackStudio colors={colors} />
         </View>
 
         <View
