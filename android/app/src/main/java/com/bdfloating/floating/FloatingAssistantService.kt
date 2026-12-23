@@ -2,6 +2,7 @@ package com.bdfloating.floating
 
 import android.Manifest
 import android.animation.ValueAnimator
+import android.app.ActivityOptions
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -37,6 +38,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.bdfloating.R
 import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.WritableArray
 import com.facebook.react.bridge.WritableMap
 import java.util.UUID
 import org.json.JSONArray
@@ -79,6 +81,8 @@ class FloatingAssistantService :
     private const val STREAM_COALESCE_MS = 76L
     /** IME changes smaller than this many px are ignored (no window moves). */
     private const val IME_JITTER_PX = 8
+    /** Gboard animates; resize the reply once the insets settle. */
+    private const val IME_SETTLE_MS = 120L
 
     /** The Pet pill hides this long after the answer or speech ends. */
     private const val PET_PILL_HIDE_MS = 5000L
@@ -86,14 +90,21 @@ class FloatingAssistantService :
     private const val PILL_SUPPRESS_MS = 3000L
     /** Action step text ("Opening Chrome…") stays visible this long. */
     private const val STEP_PILL_MS = 2500L
-    /** Optional "Wander around": one small walk every few seconds. */
-    private const val WANDER_INTERVAL_MS = 6000L
-    private const val WANDER_MS = 900L
-    /** A mood from a reply tag falls back to idle after this long. */
-    private const val MOOD_HOLD_MS = 4200L
-    /** Local app-launch phrases, checked before the model is called. */
+    /** How often the bubble checks for a fullscreen video or game. */
+    private const val FULLSCREEN_CHECK_MS = 2000L
+    /** Tucked bubble: quiet, small and half transparent over a video. */
+    private const val TUCK_ALPHA = 0.35f
+    private const val TUCK_SIZE_DP = OverlayBubbleView.MIN_SIZE_DP
+    private const val REQUEST_OPEN_APP = 71
+    /** Leftover mood tags from older saved replies are never shown. */
+    private val TAG_PATTERN = Regex(
+      "\\[(?:happy|sad|angry|teasing|playful|excited|sleepy|sleeping|bored|surprised|shy|love|neutral|thinking|speaking|idle|error)]",
+      RegexOption.IGNORE_CASE,
+    )
     private val APP_LAUNCH_PATTERN =
       Regex("^(?:please\\s+)?(?:open|launch|start)\\s+(.+)$", RegexOption.IGNORE_CASE)
+    private val PACKAGE_NAME_PATTERN =
+      Regex("^[A-Za-z][A-Za-z0-9_]*\\.[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+$")
 
     const val PREFS_NAME = "bd_floating_assistant_prefs"
     const val KEY_SCREEN_ACTIONS = "screen_actions_enabled"
@@ -101,10 +112,6 @@ class FloatingAssistantService :
     const val KEY_WEB_SEARCH_MODE = "web_search_mode"
     const val KEY_BUBBLE_SIZE = "bubble_size_dp"
     const val KEY_BUBBLE_OPACITY = "bubble_opacity"
-    /** "rem" or "riya": which character the overlay draws. */
-    const val KEY_CHARACTER = "character_id"
-    /** Optional "Wander around" toggle. Off by default. */
-    const val KEY_WANDER = "wander_around"
     /** Last finished chat pairs, so collapsing or a restart keeps the chat. */
     const val KEY_TRANSCRIPT = "chat_transcript"
     private const val MAX_TRANSCRIPT_EXCHANGES = 20
@@ -146,12 +153,9 @@ class FloatingAssistantService :
   private var foregroundStarted = false
   private var bubbleSizeDp = OverlayBubbleView.DEFAULT_SIZE_DP
   private var bubbleOpacity = 1f
-  private var characterId = OverlayBubbleView.CHARACTER_REM
-  private var characterName = "Rem"
-  private var wanderEnabled = false
   private var bubbleDragging = false
-  private var wanderAnimator: ValueAnimator? = null
-  private var moodResetRunnable: Runnable? = null
+  /** True while the bubble is tucked small and quiet over a fullscreen app. */
+  private var fullscreenTucked = false
   private var lastImeBottom = 0
   /** Hold-to-talk and card-minimized asks speak the reply instead of opening. */
   private var speakReplyWhenDone = false
@@ -205,6 +209,10 @@ class FloatingAssistantService :
 
   /** Re-check the reply viewport after the card lays out. Never moves it. */
   private val imeRunnable = Runnable { applyImeShift() }
+
+  /** One reply resize after the keyboard animation ends. */
+  private var pendingImeBottom = 0
+  private val imeSettleRunnable = Runnable { syncReplyViewport(pendingImeBottom) }
 
   /**
    * Watchdog: if the host never answers a Stop, the card still leaves
@@ -293,7 +301,6 @@ class FloatingAssistantService :
     instance = this
     windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
     readBubbleAppearance()
-    readCharacterAppearance()
     restoreTranscript()
     createNotificationChannel()
     // Build the launchable app index once, in the background, so "open
@@ -320,8 +327,6 @@ class FloatingAssistantService :
     tts?.shutdown()
     tts = null
     removeAllOverlayViews()
-    wanderAnimator?.cancel()
-    wanderAnimator = null
     mainHandler.removeCallbacksAndMessages(null)
     super.onDestroy()
   }
@@ -572,12 +577,9 @@ class FloatingAssistantService :
     val bubble = OverlayBubbleView(this).apply {
       this.palette = this@FloatingAssistantService.palette
       listener = this@FloatingAssistantService
-      characterId = this@FloatingAssistantService.characterId
-      characterName = this@FloatingAssistantService.characterName
-      mood = CharacterMood.IDLE
     }
-    bubble.bubbleSizeDp = bubbleSizeDp
-    bubble.alpha = bubbleOpacity
+    bubble.bubbleSizeDp = if (fullscreenTucked) TUCK_SIZE_DP else bubbleSizeDp
+    bubble.alpha = if (fullscreenTucked) TUCK_ALPHA else bubbleOpacity
     val size = bubble.bubbleSizePx
     val params = WindowManager.LayoutParams(
       size,
@@ -601,7 +603,7 @@ class FloatingAssistantService :
       windowManager.addView(bubble, params)
       bubbleView = bubble
       bubbleParams = params
-      scheduleWander()
+      scheduleFullscreenCheck()
       true
     } catch (_: Throwable) {
       bubbleView = null
@@ -614,7 +616,6 @@ class FloatingAssistantService :
     if (cardView == null) {
       cardView = OverlayAssistantCardView(this, palette, this)
     }
-    cardView?.setCharacterName(characterName)
     bubbleView?.palette = palette
     cardView?.applyPalette(palette)
     quickMenuView?.applyPalette(palette)
@@ -626,21 +627,6 @@ class FloatingAssistantService :
       .getInt(KEY_BUBBLE_SIZE, OverlayBubbleView.DEFAULT_SIZE_DP)
       .coerceIn(OverlayBubbleView.MIN_SIZE_DP, OverlayBubbleView.MAX_SIZE_DP)
     bubbleOpacity = prefs.getFloat(KEY_BUBBLE_OPACITY, 1f).coerceIn(0.4f, 1f)
-  }
-
-  /** Which character is drawn, and whether she wanders around. */
-  private fun readCharacterAppearance() {
-    val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    characterId = if (
-      prefs.getString(KEY_CHARACTER, OverlayBubbleView.CHARACTER_REM)
-        ?.equals(OverlayBubbleView.CHARACTER_RIYA, ignoreCase = true) == true
-    ) {
-      OverlayBubbleView.CHARACTER_RIYA
-    } else {
-      OverlayBubbleView.CHARACTER_REM
-    }
-    characterName = if (characterId == OverlayBubbleView.CHARACTER_RIYA) "Riya" else "Rem"
-    wanderEnabled = prefs.getBoolean(KEY_WANDER, false)
   }
 
   /**
@@ -661,13 +647,12 @@ class FloatingAssistantService :
         .apply()
       val view = bubbleView ?: return@post
       val params = bubbleParams ?: return@post
-      view.bubbleSizeDp = bubbleSizeDp
-      view.alpha = bubbleOpacity
+      view.bubbleSizeDp = if (fullscreenTucked) TUCK_SIZE_DP else bubbleSizeDp
+      view.alpha = if (fullscreenTucked) TUCK_ALPHA else bubbleOpacity
       val bounds = screenBounds()
       val size = view.bubbleSizePx
       params.width = size
       params.height = size
-      // Stay where she was dropped: only keep her inside the screen.
       params.x = FloatingAssistantGeometry.clamp(
         params.x,
         0,
@@ -680,56 +665,11 @@ class FloatingAssistantService :
         bounds.height,
         size,
       )
-      updateViewLayoutSafely(view, params)
+      snapBubble(animate = false)
       if (petPillView != null) {
         positionPetPill()
       }
     }
-  }
-
-  /**
-   * Switch the drawn character from the app ("rem" or "riya"). It is saved
-   * now, so a restart of the overlay keeps the same character.
-   */
-  fun applyCharacterFromHost(id: String?, name: String?) {
-    mainHandler.post {
-      val next = if (id?.equals(OverlayBubbleView.CHARACTER_RIYA, ignoreCase = true) == true) {
-        OverlayBubbleView.CHARACTER_RIYA
-      } else {
-        OverlayBubbleView.CHARACTER_REM
-      }
-      val trimmed = name?.trim().orEmpty()
-      val label = if (trimmed.isNotEmpty()) {
-        trimmed
-      } else {
-        if (next == OverlayBubbleView.CHARACTER_RIYA) "Riya" else "Rem"
-      }
-      characterId = next
-      characterName = label
-      getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        .edit()
-        .putString(KEY_CHARACTER, next)
-        .apply()
-      bubbleView?.characterId = next
-      bubbleView?.characterName = label
-      cardView?.setCharacterName(label)
-      bubbleView?.invalidate()
-      updateNotification()
-    }
-  }
-
-  /** Quick menu "Mode": one tap switches Rem <-> Riya. */
-  private fun cycleCharacter() {
-    val next = if (characterId == OverlayBubbleView.CHARACTER_RIYA) {
-      OverlayBubbleView.CHARACTER_REM
-    } else {
-      OverlayBubbleView.CHARACTER_RIYA
-    }
-    applyCharacterFromHost(
-      next,
-      if (next == OverlayBubbleView.CHARACTER_RIYA) "Riya" else "Rem",
-    )
-    showStepPill(if (next == OverlayBubbleView.CHARACTER_RIYA) "Riya is here." else "Rem is here.")
   }
 
   /** Called by the native module when the React Native theme toggle changes. */
@@ -745,10 +685,11 @@ class FloatingAssistantService :
   // ---------------------------------------------------------------------------
 
   /**
-   * One tap stops speech when Rem is talking. The card stays closed. A tap
-   * while she is quiet toggles the card, as before.
+   * One tap stops speech while the bubble talks: no text, no card. A tap while
+   * it is quiet opens or closes the chat card.
    *
-   * Rule mirrored in `src/floating/bubbleTap.ts`.
+   * Rule mirrored in `src/floating/minimizedReply.ts` and
+   * `src/floating/bubbleTap.ts`.
    */
   override fun onBubbleTap() {
     if (quickMenuShown) {
@@ -759,19 +700,7 @@ class FloatingAssistantService :
       stopSpeechFromTap()
       return
     }
-    // A tap while she is quiet is a poke: a playful hop, then the card.
-    pokeCharacter()
     toggleCard()
-  }
-
-  /** A small playful reaction when she is poked while quiet. */
-  private fun pokeCharacter() {
-    val view = bubbleView ?: return
-    val sleepy = view.mood == CharacterMood.SLEEPY
-    if (view.poke()) {
-      setMoodInternal(if (sleepy) CharacterMood.IDLE else CharacterMood.TEASING)
-      scheduleMoodReset()
-    }
   }
 
   /** Double tap opens the quick actions menu (it holds the Hide button). */
@@ -823,8 +752,6 @@ class FloatingAssistantService :
   override fun onBubbleDragStart(rawX: Float, rawY: Float) {
     hideQuickMenu()
     bubbleDragging = true
-    wanderAnimator?.cancel()
-    wanderAnimator = null
     snapAnimator?.cancel()
     snapAnimator = null
     val params = bubbleParams ?: return
@@ -852,16 +779,16 @@ class FloatingAssistantService :
   }
 
   /**
-   * She stays exactly where she was dropped: no edge snap. Only the screen
-   * limits apply, so a free drop in the middle of the screen is kept.
+   * The bubble slides to the nearer left or right edge, so it is always easy
+   * to find and never sits in the middle of a video. The vertical position is
+   * kept.
    */
   override fun onBubbleDragEnd(rawX: Float, rawY: Float) {
     bubbleDragging = false
-    snapBubble(animate = false)
+    snapBubble(animate = true)
     if (petPillView != null) {
       mainHandler.post { positionPetPill() }
     }
-    scheduleWander()
   }
 
   private fun snapBubble(animate: Boolean) {
@@ -869,11 +796,10 @@ class FloatingAssistantService :
     val params = bubbleParams ?: return
     val bounds = screenBounds()
     val size = view.bubbleSizePx
-    val targetX = FloatingAssistantGeometry.clamp(
-      params.x,
-      0,
-      (bounds.width - size).coerceAtLeast(0),
-    )
+    val margin = dp(6)
+    val maxX = (bounds.width - size - margin).coerceAtLeast(0)
+    val centeredX = params.x + size / 2
+    val targetX = if (centeredX < bounds.width / 2) margin.coerceAtMost(maxX) else maxX
     val targetY = FloatingAssistantGeometry.clampY(
       params.y,
       bounds.topInset,
@@ -931,11 +857,13 @@ class FloatingAssistantService :
     if (SystemClock.elapsedRealtime() < pillSuppressedUntil) {
       return ""
     }
+    // Activity only: never a reply preview. A closed card must not show its
+    // answer as text over another app (see src/floating/minimizedReply.ts).
     return when {
+      bubbleView?.statusState == "speaking" -> "Speaking…"
       isGenerating ->
         if (bubbleView?.statusState == "searching") "Searching web…" else "Thinking…"
-      bubbleView?.statusState == "speaking" -> "Speaking…"
-      else -> FloatingNotifyText.replyPreview(lastReplyText)
+      else -> ""
     }
   }
 
@@ -1109,33 +1037,49 @@ class FloatingAssistantService :
     }
   }
 
-  override fun onQuickChat() {
+  override fun onQuickOpenChat() {
+    hideQuickMenu()
+    if (bubbleHidden) {
+      showBubbleFromNotification()
+    }
+    if (!cardShown) {
+      showCard()
+    }
+  }
+
+  override fun onQuickNewChat() {
     hideQuickMenu()
     performNewChat()
   }
 
-  override fun onQuickMode() {
+  override fun onQuickSpeakLast() {
     hideQuickMenu()
-    cycleCharacter()
+    val text = lastReplyText.trim()
+    if (text.isEmpty()) {
+      showPetPillHint("No reply to speak yet.")
+      return
+    }
+    emitEvent(
+      FloatingAssistantEvents.TOGGLE_SPEAK,
+      Arguments.createMap().apply {
+        putString("requestId", UUID.randomUUID().toString())
+        putString("text", text)
+      },
+    )
   }
 
-  override fun onQuickWander() {
+  override fun onQuickSwitchProvider() {
     hideQuickMenu()
-    setWanderEnabled(!wanderEnabled)
+    emitEvent(FloatingAssistantEvents.CYCLE_MODEL, Arguments.createMap())
   }
 
-  override fun onQuickDance() {
+  override fun onQuickStop() {
     hideQuickMenu()
-    setMoodInternal(CharacterMood.HAPPY)
-    bubbleView?.poke()
-    scheduleMoodReset()
-    showStepPill("Dance time!")
-  }
-
-  override fun onQuickNap() {
-    hideQuickMenu()
-    setMoodInternal(CharacterMood.SLEEPY)
-    showStepPill("Napping. Tap to wake me.")
+    stopSpeechFromTap()
+    if (isGenerating) {
+      requestStopFromCard()
+    }
+    showStepPill("Stopped.")
   }
 
   override fun onQuickHide() {
@@ -1145,7 +1089,8 @@ class FloatingAssistantService :
 
   override fun onQuickSettings() {
     hideQuickMenu()
-    emitEvent(FloatingAssistantEvents.OPEN_APP, Arguments.createMap())
+    // The same PendingIntent path as Open App, so Android 14+ allows it.
+    onOpenApp()
   }
 
   override fun onDismiss() {
@@ -1153,83 +1098,68 @@ class FloatingAssistantService :
   }
 
   // ---------------------------------------------------------------------------
-  // Optional "Wander around"
+  // Auto-tuck in fullscreen video and games
   // ---------------------------------------------------------------------------
 
-  private val wanderRunnable = Runnable { wanderStep() }
+  private val fullscreenRunnable = Runnable { checkFullscreenTuck() }
 
-  private fun setWanderEnabled(enabled: Boolean) {
-    wanderEnabled = enabled
-    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-      .edit()
-      .putBoolean(KEY_WANDER, enabled)
-      .apply()
-    showStepPill(if (enabled) "Wander on." else "Wander off.")
-    scheduleWander()
-  }
-
-  private fun scheduleWander() {
-    mainHandler.removeCallbacks(wanderRunnable)
-    if (
-      wanderEnabled &&
-      !bubbleHidden &&
-      bubbleView != null &&
-      !shuttingDown
-    ) {
-      mainHandler.postDelayed(wanderRunnable, WANDER_INTERVAL_MS)
+  private fun scheduleFullscreenCheck() {
+    mainHandler.removeCallbacks(fullscreenRunnable)
+    if (!bubbleHidden && bubbleView != null && !shuttingDown) {
+      mainHandler.postDelayed(fullscreenRunnable, FULLSCREEN_CHECK_MS)
     }
   }
 
-  /** One short walk to a new free spot. Never while she is busy or touched. */
-  private fun wanderStep() {
-    if (!wanderEnabled || bubbleHidden || shuttingDown) {
+  /**
+   * True when the app under the bubble hides the status bar, for example a
+   * fullscreen video or a game. Reading the window insets costs nothing and
+   * never moves the window by itself.
+   */
+  private fun isFullscreenApp(): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+      return false
+    }
+    val insets = bubbleView?.rootWindowInsets ?: return false
+    val statusVisible = insets.isVisible(WindowInsets.Type.statusBars())
+    val navVisible = insets.isVisible(WindowInsets.Type.navigationBars())
+    return !statusVisible && !navVisible
+  }
+
+  /** Tuck small and quiet over a fullscreen app, then restore on exit. */
+  private fun checkFullscreenTuck() {
+    scheduleFullscreenCheck()
+    val view = bubbleView ?: return
+    if (bubbleHidden || shuttingDown || bubbleDragging) {
       return
     }
-    val view = bubbleView
-    val params = bubbleParams
-    if (view == null || params == null) {
+    val tuck = !cardShown && !quickMenuShown && isFullscreenApp()
+    if (tuck == fullscreenTucked) {
       return
     }
-    val busy = bubbleDragging ||
-      cardShown ||
-      quickMenuShown ||
-      isGenerating ||
-      view.statusState == "speaking" ||
-      view.mood == CharacterMood.THINKING
-    if (busy) {
-      scheduleWander()
-      return
-    }
+    fullscreenTucked = tuck
+    val params = bubbleParams ?: return
     val bounds = screenBounds()
+    view.bubbleSizeDp = if (tuck) TUCK_SIZE_DP else bubbleSizeDp
+    view.alpha = if (tuck) TUCK_ALPHA else bubbleOpacity
     val size = view.bubbleSizePx
-    val maxX = (bounds.width - size).coerceAtLeast(0)
-    val minY = bounds.topInset
-    val maxY = (bounds.height - bounds.bottomInset - size).coerceAtLeast(minY)
-    val targetX = (Math.random() * maxX).toInt()
-    val targetY = if (maxY > minY) {
-      minY + (Math.random() * (maxY - minY)).toInt()
-    } else {
-      minY
+    params.width = size
+    params.height = size
+    params.x = FloatingAssistantGeometry.clamp(
+      params.x,
+      0,
+      (bounds.width - size).coerceAtLeast(0),
+    )
+    params.y = FloatingAssistantGeometry.clampY(
+      params.y,
+      bounds.topInset,
+      bounds.bottomInset,
+      bounds.height,
+      size,
+    )
+    snapBubble(animate = true)
+    if (petPillView != null) {
+      positionPetPill()
     }
-    val startX = params.x
-    val startY = params.y
-    wanderAnimator?.cancel()
-    val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-      duration = WANDER_MS
-      addUpdateListener { animation ->
-        val current = bubbleParams ?: return@addUpdateListener
-        val fraction = animation.animatedValue as Float
-        current.x = FloatingAssistantGeometry.lerp(startX, targetX, fraction)
-        current.y = FloatingAssistantGeometry.lerp(startY, targetY, fraction)
-        updateViewLayoutSafely(view, current)
-        if (petPillView != null) {
-          positionPetPill()
-        }
-      }
-    }
-    wanderAnimator = animator
-    animator.start()
-    scheduleWander()
   }
 
   // ---------------------------------------------------------------------------
@@ -1256,9 +1186,7 @@ class FloatingAssistantService :
     bubbleView = null
     bubbleParams = null
     bubbleHidden = true
-    mainHandler.removeCallbacks(wanderRunnable)
-    wanderAnimator?.cancel()
-    wanderAnimator = null
+    mainHandler.removeCallbacks(fullscreenRunnable)
     updateNotification()
   }
 
@@ -1274,6 +1202,7 @@ class FloatingAssistantService :
       return
     }
     bubbleHidden = false
+    fullscreenTucked = false
     if (!ensureOverlayViews()) {
       emitEvent(
         FloatingAssistantEvents.OPEN_APP,
@@ -1283,7 +1212,7 @@ class FloatingAssistantService :
     }
     updatePalette()
     snapBubble(animate = false)
-    scheduleWander()
+    scheduleFullscreenCheck()
     updateNotification()
   }
 
@@ -1299,42 +1228,19 @@ class FloatingAssistantService :
       width,
       WindowManager.LayoutParams.WRAP_CONTENT,
       WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+      WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
         WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
         WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
       PixelFormat.TRANSLUCENT,
     ).apply {
-      // Anchored at the top centre and never moved for the keyboard. Only
-      // the reply viewport shrinks, so the card cannot drop behind Gboard.
+      // Focusable from the first frame and never toggled: the keyboard must
+      // not change the window flags, or Gboard makes the card blink. The card
+      // is anchored at the top centre and never moved for the keyboard.
       gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
       x = 0
       y = bounds.topInset + dp(12)
       softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
         WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED
-    }
-  }
-
-  private fun setCardFocusable(focusable: Boolean) {
-    val view = cardView ?: return
-    val params = cardParams ?: return
-    if (focusable) {
-      params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
-      params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
-        WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
-    } else {
-      params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-      params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
-    }
-    updateViewLayoutSafely(view, params)
-    if (focusable) {
-      mainHandler.post {
-        if (cardShown) {
-          cardView?.focusInput()
-        }
-      }
-    } else {
-      view.clearInputFocus()
     }
   }
 
@@ -1402,7 +1308,6 @@ class FloatingAssistantService :
     }
     webSearchMode = readWebSearchMode()
     view.applyPalette(palette)
-    view.setCharacterName(characterName)
     view.setModelLabel(modelLabel)
     view.setWebSearchMode(webSearchMode)
     view.setGenerating(isGenerating)
@@ -1426,7 +1331,7 @@ class FloatingAssistantService :
     // updateViewLayout feedback loop that made the window flash.
     ViewCompat.setOnApplyWindowInsetsListener(view) { _, insets ->
       val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-      syncReplyViewport(imeBottom)
+      scheduleViewportUpdate(imeBottom)
       insets
     }
 
@@ -1438,7 +1343,6 @@ class FloatingAssistantService :
     }
     cardParams = params
     cardShown = true
-    setCardFocusable(true)
     hidePetPill(fade = false)
     view.requestApplyInsets()
   }
@@ -1446,7 +1350,7 @@ class FloatingAssistantService :
   private fun hideCardWindow() {
     val view = cardView
     if (view != null) {
-      setCardFocusable(false)
+      view.clearInputFocus()
       view.animate().cancel()
       runCatching { windowManager.removeView(view) }
     }
@@ -1479,7 +1383,6 @@ class FloatingAssistantService :
         val newParams = cardLayoutParams(screenBounds())
         cardParams = newParams
         updateViewLayoutSafely(view, newParams)
-        setCardFocusable(true)
       }
     }
 
@@ -1513,6 +1416,22 @@ class FloatingAssistantService :
    * fixed top anchor, so the input row, Send/Stop and the chip bar always
    * stay visible above Gboard. Ignores tiny inset jitter (8 px or less).
    */
+  /**
+   * Gboard sends many inset frames while it opens. Wait for the last one and
+   * resize the reply viewport once, so nothing blinks.
+   */
+  private fun scheduleViewportUpdate(imeBottom: Int) {
+    if (cardView == null) {
+      return
+    }
+    if (kotlin.math.abs(imeBottom - lastImeBottom) <= IME_JITTER_PX) {
+      return
+    }
+    pendingImeBottom = imeBottom
+    mainHandler.removeCallbacks(imeSettleRunnable)
+    mainHandler.postDelayed(imeSettleRunnable, IME_SETTLE_MS)
+  }
+
   private fun syncReplyViewport(imeBottom: Int) {
     if (!cardShown) {
       return
@@ -1600,14 +1519,11 @@ class FloatingAssistantService :
 
   /**
    * Local app launch: "open YouTube", "launch Chrome", "open Settings app"
-   * and similar. Runs only when the user turned on safe phone actions, so a
-   * plain chat can never launch an app by accident. Sensitive apps
-   * (Settings, banking, messages) still ask for one tap in the card.
+   * and similar. It runs on the phone before the model is called, so a clear
+   * command costs no tokens. The trailing word "app" / "application" is
+   * dropped first, so "Open youtube app" means YouTube.
    */
   private fun tryLocalAppLaunch(prompt: String): Boolean {
-    if (!screenActionsEnabled()) {
-      return false
-    }
     val match = APP_LAUNCH_PATTERN.matchEntire(prompt) ?: return false
     val raw = match.groupValues[1].trim()
     if (raw.isEmpty()) {
@@ -1619,26 +1535,51 @@ class FloatingAssistantService :
     if (name.isEmpty() || name.length > 60) {
       return false
     }
-    val service = FloatingAssistantAccessibilityService.instance ?: return false
-    val packageName = FloatingAppIndex.resolve(name) ?: return false
-    val args = JSONObject().apply { put("packageName", packageName) }
-    if (FloatingActionExecutor.isSensitivePackage(packageName)) {
-      pendingActionKind = FloatingActionExecutor.KIND_OPEN_APP
-      pendingActionArgs = args.toString()
-      if (!cardShown) {
-        showCard()
-      }
-      cardView?.requestConfirmation(
-        FloatingActionExecutor.confirmationMessage(
-          FloatingActionExecutor.KIND_OPEN_APP,
-          args,
-          FloatingAppIndex.labelFor(packageName) ?: name,
-        ),
-      )
-      return true
+    // `open com.example.app` stays an explicit package request.
+    val packageName = if (name.matches(PACKAGE_NAME_PATTERN)) {
+      name
+    } else {
+      FloatingAppIndex.resolve(name) ?: return false
     }
-    executeScreenAction(service, FloatingActionExecutor.KIND_OPEN_APP, args)
-    return true
+    showStepPill("Opening ${FloatingAppIndex.labelFor(packageName) ?: name}…")
+    return launchPackage(packageName)
+  }
+
+  /** Start any installed app from the overlay, on Android 11–17. */
+  private fun launchPackage(packageName: String): Boolean {
+    val launch = packageManager.getLaunchIntentForPackage(packageName) ?: return false
+    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+    return launchIntent(launch, packageName)
+  }
+
+  private fun launchIntent(intent: Intent, packageName: String): Boolean {
+    return try {
+      val pending = PendingIntent.getActivity(
+        this,
+        packageName.hashCode() and 0xFF,
+        intent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        val options = ActivityOptions.makeBasic().setPendingIntentBackgroundActivityStartMode(
+          ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_IF_VISIBLE,
+        )
+        pending.send(this, 0, null, null, null, null, options.toBundle())
+      } else {
+        pending.send()
+      }
+      clearStepPill()
+      true
+    } catch (_: Throwable) {
+      try {
+        startActivity(intent)
+        clearStepPill()
+        true
+      } catch (_: Throwable) {
+        showStepPill("Could not open $packageName.")
+        false
+      }
+    }
   }
 
   override fun onPlayPause() {
@@ -1774,8 +1715,66 @@ class FloatingAssistantService :
     emitEvent(FloatingAssistantEvents.CYCLE_MODEL, Arguments.createMap())
   }
 
+  /**
+   * Open App: collapse the card, hand the finished chat to the main app and
+   * start it through a PendingIntent. Android 14+ allows a background
+   * activity start from a visible overlay through
+   * MODE_BACKGROUND_ACTIVITY_START_ALLOW_IF_VISIBLE.
+   */
   override fun onOpenApp() {
-    emitEvent(FloatingAssistantEvents.OPEN_APP, Arguments.createMap())
+    hideQuickMenu()
+    hideCardWindow()
+    try {
+      emitEvent(
+        FloatingAssistantEvents.OPEN_APP,
+        Arguments.createMap().apply { putArray("transcript", transcriptArray()) },
+      )
+    } catch (_: Throwable) {
+      // The event is best effort; the launch below still runs.
+    }
+    launchMainApp()
+  }
+
+  private fun transcriptArray(): WritableArray {
+    val array = Arguments.createArray()
+    exchanges.takeLast(MAX_TRANSCRIPT_EXCHANGES).forEach { exchange ->
+      array.pushMap(
+        Arguments.createMap().apply {
+          putString("prompt", exchange.prompt)
+          putString("reply", exchange.reply)
+        },
+      )
+    }
+    return array
+  }
+
+  private fun launchMainApp() {
+    val intent = Intent(Intent.ACTION_MAIN).apply {
+      setClassName(packageName, "$packageName.MainActivity")
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    }
+    try {
+      val pending = PendingIntent.getActivity(
+        this,
+        REQUEST_OPEN_APP,
+        intent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        val options = ActivityOptions.makeBasic().setPendingIntentBackgroundActivityStartMode(
+          ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_IF_VISIBLE,
+        )
+        pending.send(this, 0, null, null, null, null, options.toBundle())
+      } else {
+        pending.send()
+      }
+    } catch (_: Throwable) {
+      try {
+        startActivity(intent)
+      } catch (_: Throwable) {
+        cardView?.setStatus("Could not open the app. Tap the BD icon in your app list.", true)
+      }
+    }
   }
 
   override fun onOpenLink(url: String) {
@@ -1799,6 +1798,39 @@ class FloatingAssistantService :
 
   override fun onReadScreen() {
     readScreenForContext()
+  }
+
+  /**
+   * One-tap screen chips: read the screen and ask the active model to
+   * summarize, draft a reply, translate to English or explain.
+   */
+  override fun onScreenQuickAction(action: String) {
+    val service = FloatingAssistantAccessibilityService.instance
+    if (service == null) {
+      cardView?.setStatus(
+        "Screen reader is off. Turn on the optional screen reader in the app.",
+        true,
+      )
+      return
+    }
+    val compressed = runCatching { service.readScreen() }.getOrNull()
+    if (compressed == null || compressed.blocked) {
+      cardView?.setStatus(compressed?.text ?: "Could not read the screen.", true)
+      return
+    }
+    val text = FloatingScreenCompressor.formatScreenContext(compressed.text)
+    if (text.isBlank()) {
+      cardView?.setStatus("No readable text on this screen.", true)
+      return
+    }
+    val prompt = when (action.trim().lowercase()) {
+      "reply" -> "Draft a short reply to this screen. Give only the reply text."
+      "translate" -> "Translate the text on this screen to English. Keep the meaning."
+      "explain" -> "Explain what is on this screen in simple words."
+      else -> "Summarize what is on this screen in a few short points."
+    }
+    screenContext = text
+    startAsk(prompt, speakWhenDone = !cardShown)
   }
 
   override fun onScreenActionConfirmed() {
@@ -2193,7 +2225,7 @@ class FloatingAssistantService :
     if (text.isEmpty() || pendingPrompt == null) {
       return@Runnable
     }
-    liveReply = CharacterMood.stripTags(text)
+    liveReply = stripMoodTags(text)
     lastReplyText = ""
     cardView?.setReplyText(buildTranscriptText())
   }
@@ -2203,7 +2235,7 @@ class FloatingAssistantService :
     mainHandler.removeCallbacks(streamFlushRunnable)
     streamFlushScheduled = false
     if (pendingStreamText.isNotEmpty()) {
-      liveReply = CharacterMood.stripTags(pendingStreamText)
+      liveReply = stripMoodTags(pendingStreamText)
       pendingStreamText = ""
     }
   }
@@ -2215,9 +2247,8 @@ class FloatingAssistantService :
     mainHandler.removeCallbacks(stopSafetyRunnable)
     mainHandler.removeCallbacks(streamFlushRunnable)
     pendingStreamText = ""
-    // A mood tag ([happy], [teasing], …) changes the pose only.
-    val mood = CharacterMood.tagOf(reply)
-    val clean = CharacterMood.stripTags(reply)
+    // Older saved replies can still carry a [tag]; it is never shown.
+    val clean = stripMoodTags(reply)
     val prompt = pendingPrompt
     if (prompt != null) {
       exchanges.add(Exchange(prompt, clean))
@@ -2232,10 +2263,6 @@ class FloatingAssistantService :
     cardView?.setReplyText(buildTranscriptText())
     cardView?.updatePlayback(0.0, 0.0, false)
     setBubbleStateInternal("idle")
-    if (mood != null) {
-      setMoodInternal(mood)
-      scheduleMoodReset()
-    }
     // A minimized ask (hold-to-talk, or the user collapsed the card while
     // thinking) speaks the answer and never re-opens the card.
     val speakAloud = speakReplyWhenDone || !cardShown
@@ -2278,6 +2305,10 @@ class FloatingAssistantService :
     cardView?.setReplyText(buildTranscriptText())
     cardView?.updatePlayback(0.0, 0.0, false)
     setBubbleStateInternal("idle")
+    // A closed card never shows error text over another app.
+    if (!cardShown) {
+      showPetPillHint(text)
+    }
   }
 
   fun showPlayback(elapsedSec: Double, durationSec: Double, playing: Boolean) {
@@ -2286,7 +2317,7 @@ class FloatingAssistantService :
 
   fun markPlaybackStopped() {
     cardView?.updatePlayback(0.0, 0.0, false)
-    // Speech is over: show the reply preview, then auto-hide the pill.
+    // Speech is over: clear the activity pill.
     refreshPetPill()
   }
 
@@ -2305,36 +2336,38 @@ class FloatingAssistantService :
     }
     val changed = bubbleView?.statusState != clean
     bubbleView?.statusState = clean
-    setMoodInternal(
-      when (clean) {
-        "thinking", "searching" -> CharacterMood.THINKING
-        "speaking" -> CharacterMood.SPEAKING
-        else -> CharacterMood.IDLE
-      },
-    )
     setCharacterStateInternal(clean)
+    updateFullscreenTuckState()
     refreshPetPill()
     if (changed || state == "idle") {
       updateNotification()
     }
   }
 
-  /** Pose only: idle, thinking, speaking, happy, teasing, surprised, sleepy. */
-  private fun setMoodInternal(value: String) {
-    bubbleView?.mood = CharacterMood.normalize(value)
+  /** Remove a leftover `[happy]` style tag from stored or streamed text. */
+  private fun stripMoodTags(text: String): String {
+    return text.replace(TAG_PATTERN, " ").replace(Regex("\\s{2,}"), " ").trim()
   }
 
-  /** A reply mood returns to idle a few seconds later. */
-  private fun scheduleMoodReset() {
-    moodResetRunnable?.let { mainHandler.removeCallbacks(it) }
-    val reset = Runnable {
-      val view = bubbleView ?: return@Runnable
-      if (view.statusState == "idle") {
-        view.mood = CharacterMood.IDLE
+  /** Keep the tuck state in step when the card or menu opens or closes. */
+  private fun updateFullscreenTuckState() {
+    if (cardShown || quickMenuShown || bubbleHidden) {
+      if (fullscreenTucked) {
+        fullscreenTucked = false
+        val view = bubbleView
+        val params = bubbleParams
+        if (view != null && params != null) {
+          view.bubbleSizeDp = bubbleSizeDp
+          view.alpha = bubbleOpacity
+          val size = view.bubbleSizePx
+          params.width = size
+          params.height = size
+          updateViewLayoutSafely(view, params)
+        }
       }
+      return
     }
-    moodResetRunnable = reset
-    mainHandler.postDelayed(reset, MOOD_HOLD_MS)
+    scheduleFullscreenCheck()
   }
 
   /** Update the card status label without touching the bubble ring. */
@@ -2463,6 +2496,14 @@ class FloatingAssistantService :
   /** Reload the bubble image after the user picked or reset it in the app. */
   fun refreshBubbleAvatar() {
     mainHandler.post { bubbleView?.refreshAvatar() }
+  }
+
+  /** Run one local daily intent (timer, alarm, reminder, link, draft). */
+  fun performDailyActionFromHost(kind: String, argsJson: String) {
+    mainHandler.post {
+      val result = FloatingDailyIntentLauncher.launch(this, kind, argsJson)
+      cardView?.setStatus(result, false)
+    }
   }
 
   /** Run one opt-in phone action requested by the assistant. */

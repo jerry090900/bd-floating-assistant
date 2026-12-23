@@ -30,7 +30,7 @@ export interface FloatingAssistantNativeModule {
   sendPlaybackStopped(requestId: string): void;
   sendAskFailed(requestId: string, message: string): void;
   setBubbleState(state: string): void;
-  setCharacter(characterId: string, name: string): void;
+  performDailyAction(kind: string, argsJson?: string): void;
   setModelLabel(label: string): void;
   showStatus(message: string, isError: boolean): void;
   clearConversation(): void;
@@ -100,6 +100,11 @@ export interface FloatingAskEvent {
 export interface FloatingSpeakEvent {
   requestId: string;
   text: string;
+}
+
+export interface FloatingOpenAppEvent {
+  /** Finished chat pairs from the overlay, so the app can show them. */
+  transcript?: Array<{ prompt?: string; reply?: string }>;
 }
 
 export interface FloatingRememberEvent {
@@ -223,9 +228,9 @@ export const floatingBridge = {
     getNative()?.setBubbleState(state);
   },
 
-  /** Tell the overlay which character to draw ("rem" or "riya"). */
-  setCharacter(characterId: string, name: string): void {
-    getNative()?.setCharacter(characterId, name);
+  /** Run one local daily intent (timer, alarm, reminder, link, draft). */
+  performDailyAction(kind: string, argsJson?: string): void {
+    getNative()?.performDailyAction(kind, argsJson ?? '{}');
   },
 
   setModelLabel(label: string): void {

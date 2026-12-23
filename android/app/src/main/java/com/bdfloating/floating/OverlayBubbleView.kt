@@ -13,31 +13,34 @@ import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
-import android.os.SystemClock
 import android.util.TypedValue
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.min
+import kotlin.math.sin
 
 /**
- * Draggable free-standing Rem character. The service owns the window; this
- * view only reports touches so WindowManager position updates stay in one
- * place.
+ * Clean, crisp floating bubble. The service owns the window; this view only
+ * reports touches so WindowManager position updates stay in one place.
  *
- * No circle mask, no ring and no letter badge: Rem is drawn at full height,
- * or a picked `.gif` / `.png` is drawn uncropped with its own transparent
- * background. Her idle bob, blink, mouth and pose come from one cheap
- * `ValueAnimator` on a hardware layer, and the animator pauses whenever the
- * bubble is hidden or the screen is off.
+ * Default look: a soft circle in the theme surface colour with a slim primary
+ * ring and one primary indicator. The indicator is a dot when idle, a
+ * rotating arc while thinking or searching, and a small equalizer while
+ * speaking.
  *
- * Gestures, coordinated here so they never fight:
- * - single tap: stop speech, else open/close the expanded card
- * - double tap: quick actions menu (includes Hide)
- * - press and hold: live voice + screen caption, release asks and speaks
- * - drag: move (the service snaps it to the nearest screen edge)
+ * A user-picked `.gif` or `.png` replaces the drawn circle, drawn uncropped
+ * with its transparent background kept. The GIF plays only while the bubble is
+ * visible and is stopped when hidden or on `onDestroy`.
+ *
+ * Gestures:
+ * - single tap: stop speech, else open/close the chat card
+ * - double tap: quick actions menu (includes Hide and Stop)
+ * - press and hold: live voice + screen caption
+ * - drag: move (the service snaps it to the nearest left or right edge)
  */
 class OverlayBubbleView(context: Context) : View(context) {
 
@@ -60,71 +63,33 @@ class OverlayBubbleView(context: Context) : View(context) {
       invalidate()
     }
 
-  /** "rem" or "riya". The service sets it from the app choice. */
-  var characterId: String = CHARACTER_REM
-    set(value) {
-      val next = if (value.equals(CHARACTER_RIYA, ignoreCase = true)) {
-        CHARACTER_RIYA
-      } else {
-        CHARACTER_REM
-      }
-      if (field != next) {
-        field = next
-        contentDescription = describeCharacter()
-        invalidate()
-      }
-    }
-
-  /** Display name of the character, for accessibility labels. */
-  var characterName: String = "Rem"
-    set(value) {
-      val next = value.trim().ifEmpty { "Rem" }
-      if (field != next) {
-        field = next
-        contentDescription = describeCharacter()
-      }
-    }
-
-  /** "idle", "thinking", "speaking", "searching". Drives her pose. */
+  /** "idle", "thinking", "speaking", "searching" or "reading". */
   var statusState: String = "idle"
     set(value) {
       val next = when (value) {
-        "thinking", "speaking", "searching" -> value
+        "thinking", "speaking", "searching", "reading" -> value
         else -> "idle"
       }
       if (field != next) {
         field = next
+        contentDescription = describeBubble()
+        updateAnimator()
         invalidate()
       }
     }
 
-  /** Mood: idle, thinking, speaking, happy, teasing, surprised, sleepy, error. */
-  var mood: String = CharacterMood.IDLE
-    set(value) {
-      val next = CharacterMood.normalize(value)
-      if (field != next) {
-        field = next
-        invalidate()
-      }
+  private fun describeBubble(): String {
+    val state = when (statusState) {
+      "thinking" -> "Thinking"
+      "speaking" -> "Speaking"
+      "searching" -> "Searching the web"
+      "reading" -> "Reading the screen"
+      else -> "Ready"
     }
-
-  /** True while a playful poke reaction plays. */
-  fun poke(): Boolean {
-    if (avatarDrawable != null) {
-      return false
-    }
-    pokeUntil = SystemClock.uptimeMillis() + POKE_MS
-    if (animator == null) {
-      updateAnimator()
-    }
-    invalidate()
-    return true
+    return "BD Assistant bubble, $state. Tap to open, double tap for actions, hold to talk."
   }
 
-  private fun describeCharacter(): String =
-    "$characterName, your floating assistant. Tap to open, double tap for actions, hold to talk."
-
-  /** Character height in dp: 64 – 120, default 84. Set by the service. */
+  /** Bubble diameter in dp: 44 – 76, default 60. Set by the service. */
   var bubbleSizeDp: Int = DEFAULT_SIZE_DP
     set(value) {
       val next = value.coerceIn(MIN_SIZE_DP, MAX_SIZE_DP)
@@ -139,7 +104,9 @@ class OverlayBubbleView(context: Context) : View(context) {
     get() = dp(bubbleSizeDp)
 
   private val frame = RectF()
-  private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+  private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+  private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+  private val indicatorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
   private var avatarDrawable: Drawable? = null
   private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
   private val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
@@ -157,16 +124,10 @@ class OverlayBubbleView(context: Context) : View(context) {
   private var doubleTapCandidate = false
   private var lastTapUpAt = 0L
 
-  // One animator drives every pose, so the frame rate stays smooth and cheap.
+  // One animator drives the indicator, so the frame rate stays smooth.
   private var animator: ValueAnimator? = null
   private var screenOn = true
   private var phase = 0f
-  private var eyeOpen = 1f
-  private var mouth = 0f
-  private var nextBlinkAt = 0L
-  private var blinkUntil = 0L
-  private var blinkCount = 0
-  private var pokeUntil = 0L
 
   private val screenReceiver = object : BroadcastReceiver() {
     override fun onReceive(receiverContext: Context?, intent: Intent?) {
@@ -209,14 +170,14 @@ class OverlayBubbleView(context: Context) : View(context) {
     background = null
     elevation = 0f
     refreshAvatar()
-    contentDescription = describeCharacter()
-    // Hardware layer: the character is redrawn from cached display lists.
+    contentDescription = describeBubble()
+    // Hardware layer: the bubble is redrawn from cached display lists.
     setLayerType(View.LAYER_TYPE_HARDWARE, null)
   }
 
   /**
-   * Load the private custom bubble image (animated GIF or still bitmap) or
-   * fall back to the built-in Rem character. Old drawables are stopped before
+   * Load the private custom bubble image (animated GIF or still bitmap), or
+   * keep the drawn circle when there is none. Old drawables are stopped before
    * a reload so no animation runs in the background.
    */
   fun refreshAvatar() {
@@ -272,7 +233,6 @@ class OverlayBubbleView(context: Context) : View(context) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
       val animated = drawable as? AnimatedImageDrawable
       if (animated != null) {
-        // Stopping frees the animation work; the GC frees the frames.
         runCatching { animated.stop() }
         return
       }
@@ -285,14 +245,16 @@ class OverlayBubbleView(context: Context) : View(context) {
   }
 
   // ---------------------------------------------------------------------------
-  // Cheap procedural animation (hardware layer, property-free redraw)
+  // Cheap indicator animation (hardware layer only, no window updates)
   // ---------------------------------------------------------------------------
 
   private fun updateAnimator() {
     val shouldRun = isAttachedToWindow &&
       visibility == View.VISIBLE &&
       windowVisibility == View.VISIBLE &&
-      screenOn
+      screenOn &&
+      avatarDrawable == null &&
+      statusState != "idle"
     if (shouldRun) {
       startAnimator()
     } else {
@@ -301,16 +263,8 @@ class OverlayBubbleView(context: Context) : View(context) {
   }
 
   private fun startAnimator() {
-    if (avatarDrawable != null) {
-      // A custom GIF or PNG animates itself; Rem's animator stops.
-      stopAnimator()
-      return
-    }
     if (animator != null) {
       return
-    }
-    if (nextBlinkAt == 0L) {
-      nextBlinkAt = SystemClock.uptimeMillis() + 2200L
     }
     val loop = ValueAnimator.ofFloat(0f, 1f).apply {
       duration = LOOP_MS
@@ -318,20 +272,6 @@ class OverlayBubbleView(context: Context) : View(context) {
       repeatMode = ValueAnimator.RESTART
       addUpdateListener { animation ->
         phase = animation.animatedValue as Float
-        val now = SystemClock.uptimeMillis()
-        if (now >= nextBlinkAt) {
-          blinkUntil = now + 110L
-          blinkCount += 1
-          // Blink twice sometimes, then wait a little longer.
-          nextBlinkAt = now + if (blinkCount % 4 == 0) 5200L else 2600L
-        }
-        // A sleepy character keeps her eyes closed, not blinking.
-        eyeOpen = if (mood == CharacterMood.SLEEPY) 0f else if (now < blinkUntil) 0f else 1f
-        mouth = if (statusState == "speaking" || mood == CharacterMood.SPEAKING) {
-          (0.35f + 0.65f * Math.abs(Math.sin((phase * Math.PI * 6).toDouble())).toFloat())
-        } else {
-          0f
-        }
         invalidate()
       }
       start()
@@ -342,8 +282,7 @@ class OverlayBubbleView(context: Context) : View(context) {
   private fun stopAnimator() {
     animator?.cancel()
     animator = null
-    eyeOpen = 1f
-    mouth = 0f
+    phase = 0f
   }
 
   override fun onAttachedToWindow() {
@@ -402,7 +341,6 @@ class OverlayBubbleView(context: Context) : View(context) {
     TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
 
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-    // Square touch window; she is drawn centred at full height.
     setMeasuredDimension(bubbleSizePx, bubbleSizePx)
   }
 
@@ -428,64 +366,57 @@ class OverlayBubbleView(context: Context) : View(context) {
       )
       avatar.draw(canvas)
       if (pressed) {
-        scrimPaint.color = Color.argb(48, 0, 0, 0)
-        canvas.drawRoundRect(frame, dp(12).toFloat(), dp(12).toFloat(), scrimPaint)
+        fillPaint.color = Color.argb(48, 0, 0, 0)
+        canvas.drawRoundRect(frame, dp(12).toFloat(), dp(12).toFloat(), fillPaint)
       }
       return
     }
 
-    val characterHeight = height.toFloat() * 0.98f
-    val characterWidth = characterHeight * 0.72f
-    val pose = when (mood) {
-      CharacterMood.SLEEPY -> "sleeping"
-      CharacterMood.HAPPY -> "happy"
-      CharacterMood.TEASING -> "teasing"
-      CharacterMood.SURPRISED -> "surprised"
-      CharacterMood.ERROR -> "error"
-      CharacterMood.SPEAKING -> "speaking"
-      CharacterMood.THINKING, "searching" -> "thinking"
-      else -> when (statusState) {
-        "speaking" -> "speaking"
-        "thinking", "searching" -> "thinking"
-        else -> "idle"
+    val radius = min(cx, cy) - dp(2)
+    // Soft surface disc plus a slim primary ring.
+    fillPaint.color = palette.surface
+    canvas.drawCircle(cx, cy, radius, fillPaint)
+    ringPaint.color = palette.border
+    ringPaint.strokeWidth = dp(1).toFloat()
+    canvas.drawCircle(cx, cy, radius, ringPaint)
+
+    val inner = radius * 0.56f
+    when (statusState) {
+      "thinking", "searching", "reading" -> {
+        // A rotating primary arc: work in progress.
+        ringPaint.color = palette.primary
+        ringPaint.strokeWidth = dp(3).toFloat()
+        ringPaint.strokeCap = Paint.Cap.ROUND
+        frame.set(cx - inner, cy - inner, cx + inner, cy + inner)
+        canvas.drawArc(frame, phase * 360f - 90f, 110f, false, ringPaint)
+        ringPaint.strokeCap = Paint.Cap.BUTT
+      }
+      "speaking" -> {
+        // Three small bars that move like a voice.
+        indicatorPaint.color = palette.primary
+        val barWidth = radius * 0.16f
+        val gap = barWidth * 0.9f
+        val base = cy + radius * 0.22f
+        val heights = listOf(
+          radius * (0.28f + 0.34f * abs(sin(phase * Math.PI * 2))).toFloat(),
+          radius * (0.34f + 0.42f * abs(sin(phase * Math.PI * 2 + 1.1))).toFloat(),
+          radius * (0.26f + 0.30f * abs(sin(phase * Math.PI * 2 + 2.2))).toFloat(),
+        )
+        heights.forEachIndexed { index, barHeight ->
+          val left = cx - (barWidth * 1.5f + gap) + index * (barWidth + gap)
+          frame.set(left, base - barHeight, left + barWidth, base)
+          canvas.drawRoundRect(frame, barWidth / 2f, barWidth / 2f, indicatorPaint)
+        }
+      }
+      else -> {
+        indicatorPaint.color = palette.primary
+        canvas.drawCircle(cx, cy, radius * 0.26f, indicatorPaint)
       }
     }
-    // A poke hops once, then she settles again.
-    val pokeHop = if (SystemClock.uptimeMillis() < pokeUntil) {
-      Math.abs(Math.sin((phase * Math.PI * 2).toDouble())).toFloat() * 0.02f
-    } else {
-      0f
-    }
-    val frameData = RemCharacterRenderer.Frame(
-      phase = phase,
-      eyeOpen = eyeOpen,
-      mouth = mouth,
-      state = pose,
-      hop = pokeHop,
-    )
-    if (characterId == CHARACTER_RIYA) {
-      RiyaCharacterRenderer.draw(
-        canvas,
-        cx - characterWidth / 2f,
-        cy - characterHeight / 2f,
-        characterWidth,
-        characterHeight,
-        frameData,
-      )
-    } else {
-      RemCharacterRenderer.draw(
-        canvas,
-        cx - characterWidth / 2f,
-        cy - characterHeight / 2f,
-        characterWidth,
-        characterHeight,
-        frameData,
-      )
-    }
+
     if (pressed) {
-      scrimPaint.color = Color.argb(40, 0, 0, 0)
-      frame.set(cx - characterWidth / 2f, cy - characterHeight / 2f, cx + characterWidth / 2f, cy + characterHeight / 2f)
-      canvas.drawRoundRect(frame, dp(12).toFloat(), dp(12).toFloat(), scrimPaint)
+      fillPaint.color = Color.argb(36, 0, 0, 0)
+      canvas.drawCircle(cx, cy, radius, fillPaint)
     }
   }
 
@@ -496,7 +427,7 @@ class OverlayBubbleView(context: Context) : View(context) {
         dragging = false
         pressed = true
         holding = false
-        val now = SystemClock.uptimeMillis()
+        val now = System.currentTimeMillis()
         doubleTapCandidate =
           now - lastTapUpAt in 1..doubleTapTimeout &&
             hypot(
@@ -570,7 +501,7 @@ class OverlayBubbleView(context: Context) : View(context) {
         } else {
           lastRawX = event.rawX
           lastRawY = event.rawY
-          lastTapUpAt = SystemClock.uptimeMillis()
+          lastTapUpAt = System.currentTimeMillis()
           removeCallbacks(singleTapRunnable)
           postDelayed(singleTapRunnable, doubleTapTimeout)
         }
@@ -609,12 +540,9 @@ class OverlayBubbleView(context: Context) : View(context) {
   }
 
   companion object {
-    const val MIN_SIZE_DP = 64
-    const val MAX_SIZE_DP = 120
-    const val DEFAULT_SIZE_DP = 84
-    const val CHARACTER_REM = "rem"
-    const val CHARACTER_RIYA = "riya"
-    private const val LOOP_MS = 2600L
-    private const val POKE_MS = 900L
+    const val MIN_SIZE_DP = 44
+    const val MAX_SIZE_DP = 76
+    const val DEFAULT_SIZE_DP = 60
+    private const val LOOP_MS = 1600L
   }
 }

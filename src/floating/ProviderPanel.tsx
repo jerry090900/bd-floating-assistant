@@ -10,8 +10,6 @@ import {
 import { floatingBridge, isFloatingNativeAvailable } from './bridge';
 import { FloatingApiError, friendlyErrorMessage } from './errors';
 import { ModelPickerModal } from './ModelPickerModal';
-import { CharacterStudio } from './CharacterStudio';
-import { RemStatusCard } from './RemStatus';
 import { mergePickerModels } from './modelFilter';
 import {
   loadCapabilityOverrides,
@@ -26,7 +24,6 @@ import {
   saveModelCacheEntry,
   type ModelCacheEntry,
 } from './modelCache';
-import { buildPersonaBackup, parsePersonaBackup } from './persona';
 import { useFloatingStore } from './floatingStore';
 import {
   createAutoModelFetcher,
@@ -211,10 +208,6 @@ export function ProviderPanel({
   const [personaMessage, setPersonaMessage] = useState('');
   const [personaError, setPersonaError] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
-  // Raw persona text while typing. Never trimmed per keystroke, so the
-  // space bar works. It is trimmed only when it is saved.
-  const [personaDraft, setPersonaDraft] = useState(storeSettings.systemPrompt);
-  const personaFocusedRef = useRef(false);
   // Manual Images / Reasoning / Tools choices, saved per model id.
   const [capabilityOverrides, setCapabilityOverrides] =
     useState<CapabilityOverrides>({});
@@ -307,23 +300,6 @@ export function ProviderPanel({
     setTestKeyOk(null);
     setErrorDetails('');
   }, [activeId, hydrated]);
-
-  // Keep the persona box in sync with the store when the user is not typing.
-  useEffect(() => {
-    if (!personaFocusedRef.current) {
-      setPersonaDraft(storeSettings.systemPrompt);
-    }
-  }, [storeSettings.systemPrompt, activeId]);
-
-  const savePersona = useCallback(async (raw: string): Promise<void> => {
-    const next = normalizeSettings({
-      ...useFloatingStore.getState().settings,
-      systemPrompt: raw,
-    });
-    setSettings(next);
-    setPersonaDraft(next.systemPrompt);
-    await persistSettings(next);
-  }, [setSettings]);
 
   const patchDraft = useCallback(
     (patch: Partial<FloatingProviderProfile>): void => {
@@ -587,57 +563,6 @@ export function ProviderPanel({
     setNativeStatus(await floatingBridge.getStatus());
   }, [setNativeStatus]);
 
-  const handleExportPersona = useCallback(async (): Promise<void> => {
-    if (!isFloatingNativeAvailable()) {
-      setPersonaError(true);
-      setPersonaMessage('Rebuild the Android app to save a persona backup.');
-      return;
-    }
-    try {
-      const saved = await floatingBridge.savePersonaBackup(
-        buildPersonaBackup(useFloatingStore.getState().settings.systemPrompt),
-      );
-      setPersonaError(!saved);
-      setPersonaMessage(
-        saved ? 'Persona backup saved.' : 'Could not save the persona backup.',
-      );
-    } catch (error) {
-      setPersonaError(true);
-      setPersonaMessage(friendlyErrorMessage(error));
-    }
-  }, []);
-
-  const handleImportPersona = useCallback(async (): Promise<void> => {
-    if (!isFloatingNativeAvailable()) {
-      setPersonaError(true);
-      setPersonaMessage('Rebuild the Android app to open a persona backup.');
-      return;
-    }
-    try {
-      const json = await floatingBridge.openPersonaBackup();
-      if (json === null) {
-        return;
-      }
-      const persona = parsePersonaBackup(json);
-      const next = normalizeSettings({
-        ...useFloatingStore.getState().settings,
-        systemPrompt: persona,
-      });
-      setSettings(next);
-      setPersonaDraft(next.systemPrompt);
-      await persistSettings(next);
-      setPersonaError(false);
-      setPersonaMessage(
-        persona
-          ? 'Persona restored on this phone.'
-          : 'Persona cleared. The neutral BD Assistant default is used.',
-      );
-    } catch (error) {
-      setPersonaError(true);
-      setPersonaMessage(friendlyErrorMessage(error));
-    }
-  }, [setSettings]);
-
   const handlePickAvatar = useCallback(async (): Promise<void> => {
     if (!isFloatingNativeAvailable()) {
       setPersonaError(true);
@@ -651,8 +576,8 @@ export function ProviderPanel({
       setPersonaError(!picked);
       setPersonaMessage(
         picked
-          ? 'Custom image saved on this phone. It shows uncropped in Rem\'s place.'
-          : 'No image picked. Rem stays on screen.',
+          ? 'Custom image saved on this phone. It shows uncropped in the bubble.'
+          : 'No image picked. The default bubble stays on screen.',
       );
     } finally {
       setAvatarBusy(false);
@@ -665,7 +590,7 @@ export function ProviderPanel({
       await floatingBridge.resetBubbleImage();
       await refreshNativeStatus();
       setPersonaError(false);
-      setPersonaMessage('Reset to the built-in character.');
+      setPersonaMessage('Reset to the default bubble.');
     } finally {
       setAvatarBusy(false);
     }
@@ -1893,60 +1818,8 @@ export function ProviderPanel({
           styles.sectionLabel,
           { color: colors.textSecondary },
         ]}>
-        Persona, bubble and phone actions
+        Bubble and phone actions
       </Text>
-      <InputField
-        testID="settings-persona"
-        label="Custom system prompt / persona (optional)"
-        value={personaDraft}
-        onChangeText={text => {
-          // Keep every character, including spaces, while typing.
-          setPersonaDraft(text);
-        }}
-        onFocus={() => {
-          personaFocusedRef.current = true;
-        }}
-        onBlur={() => {
-          personaFocusedRef.current = false;
-          savePersona(personaDraft).catch(() => undefined);
-        }}
-        placeholder="Leave empty to use the neutral BD Assistant default."
-        multiline
-        colors={colors}
-      />
-      <Text style={[styles.caption, { color: colors.textMuted }]}>
-        Leave empty to use the neutral default: {'"'}You are BD Assistant, a
-        helpful, concise, and reliable AI assistant.{'"'} A custom persona stays
-        on this phone. It is never added to a provider config export.
-      </Text>
-      <View style={styles.modelActionRow}>
-        <SmallButton
-          testID="export-persona-button"
-          label="Export persona backup"
-          onPress={() => {
-            handleExportPersona().catch(() => undefined);
-          }}
-          colors={colors}
-        />
-        <SmallButton
-          testID="import-persona-button"
-          label="Import persona backup"
-          onPress={() => {
-            handleImportPersona().catch(() => undefined);
-          }}
-          colors={colors}
-        />
-      </View>
-      {personaMessage ? (
-        <Text
-          testID="persona-message"
-          style={[
-            styles.settingsMessage,
-            { color: personaError ? colors.error : colors.success },
-          ]}>
-          {personaMessage}
-        </Text>
-      ) : null}
 
       <View style={styles.inlineRow}>
         <View style={styles.permissionText}>
@@ -1956,7 +1829,7 @@ export function ProviderPanel({
           <Text style={[styles.caption, { color: colors.textMuted }]}>
             {nativeStatus.customBubbleImage
               ? 'Custom image on this phone. It shows uncropped, with a GIF playing when it has one.'
-              : 'Built-in character (Rem or Riya). Pick a .gif or .png to show your own image instead.'}
+              : 'Default clean bubble. Pick a .gif or .png to show your own image instead.'}
           </Text>
         </View>
       </View>
@@ -1972,7 +1845,7 @@ export function ProviderPanel({
         />
         <SmallButton
           testID="reset-bubble-image-button"
-          label="Reset to built-in character"
+          label="Reset to default bubble"
           onPress={() => {
             handleResetAvatar().catch(() => undefined);
           }}
@@ -1980,8 +1853,16 @@ export function ProviderPanel({
           disabled={avatarBusy || !nativeStatus.customBubbleImage}
         />
       </View>
-      <CharacterStudio colors={colors} />
-      <RemStatusCard colors={colors} />
+      {personaMessage ? (
+        <Text
+          testID="bubble-message"
+          style={[
+            styles.settingsMessage,
+            { color: personaError ? colors.error : colors.success },
+          ]}>
+          {personaMessage}
+        </Text>
+      ) : null}
 
       <View style={styles.inlineRow}>
         <View style={styles.permissionText}>

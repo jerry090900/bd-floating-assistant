@@ -64,11 +64,14 @@ import {
 import {
   DEFAULT_PERSONA_STATE,
   allPresets,
+  buildPersonaStateBackup,
+  parsePersonaStateBackup,
   addCustomPreset,
   loadPersonaState,
   removeCustomPreset,
   savePersonaState,
   selectPreset,
+  updateCustomPreset,
   type PersonaPreset,
   type PersonaState,
 } from './src/personas';
@@ -204,6 +207,8 @@ function ControlScreen(): React.JSX.Element {
     useState<PersonaState>(DEFAULT_PERSONA_STATE);
   const [personaName, setPersonaName] = useState('');
   const [personaPrompt, setPersonaPrompt] = useState('');
+  // Set while a saved persona is being edited, so Save updates it in place.
+  const [editingPersonaId, setEditingPersonaId] = useState('');
   const [sharedText, setSharedText] = useState('');
   const [bubble, setBubble] = useState<BubbleSettings>(DEFAULT_BUBBLE_SETTINGS);
   const [banner, setBanner] = useState<ConnectionBanner>({
@@ -441,26 +446,111 @@ function ControlScreen(): React.JSX.Element {
       setStatusMessage('Add a preset name and a prompt first.');
       return;
     }
-    const next = addCustomPreset(personaState, personaName, personaPrompt);
-    if (next.presets.length === personaState.presets.length) {
+    const applyPrompt = async (prompt: string): Promise<void> => {
+      useFloatingStore.getState().setSettings({
+        ...useFloatingStore.getState().settings,
+        systemPrompt: prompt,
+      });
+      await persistSettings(useFloatingStore.getState().settings);
+    };
+    if (editingPersonaId) {
+      const edited = updateCustomPreset(personaState, editingPersonaId, {
+        name: personaName,
+        systemPrompt: personaPrompt,
+      });
+      setPersonaState(edited);
+      await savePersonaState(personaStorage, edited);
+      if (edited.activeId === editingPersonaId) {
+        await applyPrompt(personaPrompt.trim());
+      }
+      setPersonaName('');
+      setPersonaPrompt('');
+      setEditingPersonaId('');
+      setStatusMessage('Persona updated.');
+      return;
+    }
+    const added = addCustomPreset(personaState, personaName, personaPrompt);
+    if (added.presets.length === personaState.presets.length) {
       setStatusMessage('Preset limit reached. Remove one first.');
       return;
     }
-    setPersonaState(next);
-    await savePersonaState(personaStorage, next);
+    const created = added.presets[added.presets.length - 1];
+    const activated = selectPreset(added, created.id);
+    setPersonaState(activated);
+    await savePersonaState(personaStorage, activated);
+    await applyPrompt(created.systemPrompt);
     setPersonaName('');
     setPersonaPrompt('');
-    setStatusMessage('Persona preset saved.');
-  }, [personaName, personaPrompt, personaState, setStatusMessage]);
+    setStatusMessage('Persona saved and switched on.');
+  }, [
+    editingPersonaId,
+    personaName,
+    personaPrompt,
+    personaState,
+    setStatusMessage,
+  ]);
 
   const handleRemovePersona = useCallback(
     async (id: string) => {
       const next = removeCustomPreset(personaState, id);
       setPersonaState(next);
       await savePersonaState(personaStorage, next);
+      if (editingPersonaId === id) {
+        setEditingPersonaId('');
+        setPersonaName('');
+        setPersonaPrompt('');
+      }
       setStatusMessage('Persona preset removed.');
     },
-    [personaState, setStatusMessage],
+    [editingPersonaId, personaState, setStatusMessage],
+  );
+
+  const handleExportPersonas = useCallback(async () => {
+    if (!isFloatingNativeAvailable()) {
+      setStatusMessage('Rebuild the Android app to save a persona backup.');
+      return;
+    }
+    try {
+      const saved = await floatingBridge.savePersonaBackup(
+        buildPersonaStateBackup(personaState),
+      );
+      setStatusMessage(
+        saved ? 'Persona backup saved on this phone.' : 'Backup cancelled.',
+      );
+    } catch {
+      setStatusMessage('Could not save the persona backup.');
+    }
+  }, [personaState, setStatusMessage]);
+
+  const handleImportPersonas = useCallback(async () => {
+    if (!isFloatingNativeAvailable()) {
+      setStatusMessage('Rebuild the Android app to open a persona backup.');
+      return;
+    }
+    try {
+      const json = await floatingBridge.openPersonaBackup();
+      if (json === null) {
+        return;
+      }
+      const restored = parsePersonaStateBackup(json);
+      setPersonaState(restored);
+      await savePersonaState(personaStorage, restored);
+      setStatusMessage('Personas restored on this phone.');
+    } catch (error) {
+      setStatusMessage(
+        error instanceof Error ? error.message : 'Could not read the backup.',
+      );
+    }
+  }, [setStatusMessage]);
+
+  const handleCopyNote = useCallback(
+    async (text: string) => {
+      const copied = isFloatingNativeAvailable()
+        ? await floatingBridge.writeClipboard(text)
+        : false;
+      setStatusMessage(copied ? 'Note copied.' : 'Could not copy the note.');
+    },
+    [setStatusMessage],
   );
 
   const handleShareChip = useCallback(
@@ -775,7 +865,9 @@ function ControlScreen(): React.JSX.Element {
             Persona presets
           </Text>
           <Text style={[styles.caption, { color: colors.textMuted }]}>
-            Pick a style for the answers. Presets only change the system prompt.
+            Pick a style for the answers. A persona only changes the system
+            prompt. It stays on this phone, and it never goes into a provider
+            config export.
           </Text>
           {allPresets(personaState.presets).map(preset => (
             <View
@@ -801,13 +893,31 @@ function ControlScreen(): React.JSX.Element {
                 disabled={personaState.activeId === preset.id}
               />
               {preset.builtIn ? null : (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`Remove ${preset.name}`}
-                  onPress={() => handleRemovePersona(preset.id)}
-                  style={styles.favoriteRemove}>
-                  <Text style={[styles.linkText, { color: colors.error }]}>Remove</Text>
-                </Pressable>
+                <>
+                  <Pressable
+                    testID={`persona-edit-${preset.id}`}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Edit ${preset.name}`}
+                    onPress={() => {
+                      setEditingPersonaId(preset.id);
+                      setPersonaName(preset.name);
+                      setPersonaPrompt(preset.systemPrompt);
+                    }}
+                    style={styles.favoriteRemove}>
+                    <Text style={[styles.linkText, { color: colors.primary }]}>
+                      Edit
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove ${preset.name}`}
+                    onPress={() => handleRemovePersona(preset.id)}
+                    style={styles.favoriteRemove}>
+                    <Text style={[styles.linkText, { color: colors.error }]}>
+                      Remove
+                    </Text>
+                  </Pressable>
+                </>
               )}
             </View>
           ))}
@@ -815,7 +925,7 @@ function ControlScreen(): React.JSX.Element {
             testID="persona-name-input"
             value={personaName}
             onChangeText={setPersonaName}
-            placeholder="Preset name"
+            placeholder={editingPersonaId ? 'Persona name' : 'New persona name'}
             placeholderTextColor={colors.textMuted}
             selectionColor={colors.primary}
             style={[
@@ -832,7 +942,7 @@ function ControlScreen(): React.JSX.Element {
             testID="persona-prompt-input"
             value={personaPrompt}
             onChangeText={setPersonaPrompt}
-            placeholder="System prompt for this preset"
+            placeholder="System prompt for this persona"
             placeholderTextColor={colors.textMuted}
             selectionColor={colors.primary}
             multiline
@@ -850,13 +960,48 @@ function ControlScreen(): React.JSX.Element {
           <ActionButton
             testID="persona-save-button"
             fullWidth
-            label="Save preset"
+            label={editingPersonaId ? 'Update persona' : 'Save persona'}
             onPress={() => {
               handleSavePersona().catch(() => undefined);
             }}
             colors={colors}
             variant="secondary"
           />
+          <View style={styles.personaBackupRow}>
+            <ActionButton
+              testID="persona-backup-save"
+              label="Save persona backup"
+              onPress={() => {
+                handleExportPersonas().catch(() => undefined);
+              }}
+              colors={colors}
+              variant="secondary"
+            />
+            <ActionButton
+              testID="persona-backup-open"
+              label="Restore persona backup"
+              onPress={() => {
+                handleImportPersonas().catch(() => undefined);
+              }}
+              colors={colors}
+              variant="secondary"
+            />
+          </View>
+          {editingPersonaId ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Cancel editing this persona"
+              onPress={() => {
+                setEditingPersonaId('');
+                setPersonaName('');
+                setPersonaPrompt('');
+              }}
+              style={styles.favoriteRemove}>
+              <Text style={[styles.linkText, { color: colors.textSecondary }]}>
+                Cancel edit
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
 
         <View
@@ -896,8 +1041,9 @@ function ControlScreen(): React.JSX.Element {
             Remembered notes
           </Text>
           <Text style={[styles.caption, { color: colors.textMuted }]}>
-            Tap "Remember" in the floating card to save a reply, or add a note
-            here. Notes are sent to the model as extra context.
+            Tap "Pin note" in the floating card to save a reply, or add a note
+            here. Notes stay on this phone and are sent to the model as extra
+            context.
           </Text>
           <View style={styles.noteInputRow}>
             <TextInput
@@ -942,6 +1088,17 @@ function ControlScreen(): React.JSX.Element {
                   <Text style={[styles.noteRowText, { color: colors.text }]}>
                     {note.text}
                   </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Copy note"
+                    onPress={() => {
+                      handleCopyNote(note.text).catch(() => undefined);
+                    }}
+                    style={styles.favoriteRemove}>
+                    <Text style={[styles.linkText, { color: colors.primary }]}>
+                      Copy
+                    </Text>
+                  </Pressable>
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel="Remove note"
@@ -1326,6 +1483,11 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     lineHeight: 18,
+  },
+  personaBackupRow: {
+    flexDirection: 'row',
+    gap: FLOATING_SPACING.sm,
+    marginTop: FLOATING_SPACING.sm,
   },
   favoriteRemove: {
     paddingVertical: 8,

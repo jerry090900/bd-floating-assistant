@@ -29,12 +29,14 @@ Copy these folders from this repo into `jerry090900/BD-ai`:
    keep using its own provider UI and ignore these files). These are pure
    TypeScript except the ProviderPanel UI files.
 
-   New in this pass: `bubbleTap.ts` (one-tap rule: stop speech vs toggle
-   card), `phoneActions.ts` (open-app / tap-text commands, step labels and
-   the safe-action confirmation rule), `characterRuntime.ts` (assistant
-   activity -> Rem events, local name memory) and `RemStatus.tsx` (small Rem
-   status card with the local name field). `RemStatus.tsx` imports from
-   `../characters/`, so copy `src/characters/` too (section 4c).
+   New in this pass: `bubbleTap.ts` and `minimizedReply.ts` (one-tap rule and
+   voice-only minimized replies), `phoneActions.ts` (open-app / tap-text
+   commands, step labels and the safe-action confirmation rule),
+   `dailyActions.ts` (local timers, alarms, reminders, YouTube, Maps and
+   message drafts) and `mathEval.ts` (offline math and percentages). They are
+   pure TypeScript with no `src/floating/` cycles, so BD-ai can copy them as
+   they are. There is no character module to copy any more: the drawn
+   characters, moods and Safe / Adult modes were removed.
 
 2. `android/app/src/main/java/com/bdfloating/floating/` →
    `android/app/src/main/java/com/jerry090900/bd/floating/`
@@ -59,6 +61,7 @@ Copy these folders from this repo into `jerry090900/BD-ai`:
    `FloatingEdgeGuard.kt`, `FloatingNotifyText.kt`,
    `FloatingAssistantEvents.kt`, `FloatingAssistantPalette.kt`,
    `FloatingAssistantGeometry.kt`, `FloatingAssistantPackage.kt`,
+   `FloatingDailyIntentLauncher.kt`,
    `FloatingAssistantNotifications.kt`, `FloatingReplyFormat.kt`,
    `OverlayCaptionView.kt`, `FloatingAssistantShared.kt`.
 
@@ -513,113 +516,30 @@ const systemPrompt = activeSystemPrompt(state);
 Applying a preset only changes `settings.systemPrompt`; API keys and provider
 profiles are untouched. The standalone app wires this in `App.tsx`.
 
-## 4c. Copy `src/characters/` (Rem and custom character packs)
+## 4c. Local daily intents (no model call)
 
-`src/characters/` is standalone: pure TypeScript, no npm packages, and zero
-imports from `src/floating/`. Copy the whole folder:
-
-```
-src/characters/types.ts             states, modes, manifest and pack types
-src/characters/stateMachine.ts      mood machine: Idle, Thinking, Speaking,
-                                    Happy, Teasing, Surprised, Bored, Sleepy,
-                                    Error
-src/characters/rem.ts               built-in Rem manifest, lines and prompt
-src/characters/presets/riya.ts      built-in Riya: Safe and Adult prompts,
-                                    per-mode outfits and expressions
-src/characters/presets/index.ts     built-in list, next character, modes
-src/characters/promptComposer.ts    prompt + mode guard + local memory
-src/characters/characterStore.ts    active character, mode, edited prompts,
-                                    private custom variants
-src/characters/reactionEngine.ts    [mood] tags, poke and action reactions
-src/characters/animator.ts          ICharacterAnimator + procedural breathing
-src/characters/behaviorHooks.ts     ICharacterBehaviorHook + hook registry
-src/characters/userMemoryStore.ts   local name + preferences (on-device only)
-src/characters/packImporter.ts      manifest check, .zip / .gif / .png import
-src/characters/aiCharacterCreator.ts AI Character Creator manifest builder
-src/characters/index.ts             public exports
-```
-
-Rem is a wholesome, polite English-speaking assistant in a classic
-black-and-white maid outfit with sky-blue hair. Riya is a playful, teasing
-Indian demon girl assistant: red demon skin, medium black horns, long black
-hair with a red bindi, a heart-tipped tail and a white saree. Both packs have
-one expression and one animation per mood and reference image paths only, so
-no artwork is committed. A user adds their own private `.gif` / `.png` in the
-app.
-
-**Safe / Adult mode.** Every character keeps a `safe` and an `adult` prompt.
-Both built-in prompts are clean and non-sexual; Adult Mode only allows light,
-tasteful flirting. The toggle, the per-mode prompt editor, the custom variant
-saver, the outfit resolver (`assets/characters/<id>/modes/<mode>/outfits/`)
-and the expression overrides stay fully open on the device:
+`src/floating/dailyActions.ts` and `src/floating/mathEval.ts` answer a clear
+command on the phone before the model is called. `hostController.ts` checks
+them in the ask handler and, when one matches, calls
+`floatingBridge.performDailyAction(kind, argsJson)` and sends the short reply
+back with `sendReply`. Kotlin runs the matching Android intent in
+`FloatingDailyIntentLauncher.kt`:
 
 ```ts
-import {
-  composeCharacterPrompt,
-  loadCharacterState,
-  modeFor,
-  modeConfigFor,
-  parseMoodReply,
-  saveCustomVariant,
-} from './characters';
+import { parseDailyIntent } from './floating/dailyActions';
+import { evaluateMath } from './floating/mathEval';
 
-const state = await loadCharacterState(storage);   // storage is injected
-const mode = modeFor(state, state.characterId);    // 'safe' | 'adult'
-const config = modeConfigFor(state.characterId, mode);
-const systemPrompt = composeCharacterPrompt({
-  basePrompt: config?.systemPrompt ?? '',
-  mode,
-  override: state.prompts[`${state.characterId}:${mode}`],
-});
-const { state: mood, text } = parseMoodReply(reply); // [happy] -> happy
+parseDailyIntent('set a 5 minute timer');
+// -> { kind: 'timer', args: { seconds: 300, ... }, reply: 'Timer set for 5 minutes.' }
+evaluateMath('18% of 2450'); // -> '441'
 ```
 
-```ts
-import {
-  CharacterStateMachine,
-  AnimatorRegistry,
-  createHookRegistry,
-  buildCharacterManifestJson,
-  importCharacterPack,
-} from './characters';
-
-const machine = new CharacterStateMachine('idle'); // now() is injectable
-machine.dispatch('think');     // -> thinking
-machine.dispatch('speak-start'); // -> speaking
-machine.dispatch('speak-done');  // -> happy
-machine.idleTick(Date.now() + 50_000); // -> bored (45 s), asleep at 2 min
-```
-
-Extension paths (no core edits needed):
-
-- **Outfits, expressions, animations:** add files to a pack folder
-  (`manifest.json`, `expressions/`, `outfits/`, `animations/`) or use
-  `buildCharacterManifest()` / `buildCharacterManifestJson()` from the AI
-  Character Creator, then `importCharacterPack(bytes, fileName)` for a
-  `.zip`, `.gif` or `.png`. A zip with no `manifest.json` is accepted when it
-  holds exactly one image; unsafe paths (`..`, absolute) are refused; the
-  limit is 8 MB and 512 files. Deflated zip entries use the platform
-  `DecompressionStream` or an injected `inflateRaw`.
-- **Other renderers (Rive, Live2D, GIF):** implement `ICharacterAnimator`
-  (`frame(context): CharacterFrame`) and call
-  `animators.register(myAnimator)` then `animators.select(id)`.
-- **Experimental behaviour:** implement `ICharacterBehaviorHook`
-  (`onEvent(event)` -> `{ line?, expressionId?, outfitId? }`) and register it
-  with `hooks.register(myHook)`. A broken hook never stops the others.
-- **Local memory:** `loadUserMemory` / `saveUserMemory` use injected storage
-  under `bd.characters.userMemory.v1`. The name and preferences stay on the
-  phone; `sanitizeProviderExport()` strips `userMemory`, `characterMemory`
-  and `memory` from anything exported, and `userMemoryPromptLine()` is only
-  added to the local prompt.
-
-In the standalone app, `src/floating/characterRuntime.ts` maps real assistant
-activity (`ask`, `speechProgress`, `speechDone`, `streamError`, ...) to Rem
-events and owns the 15 s idle tick; `RemStatus.tsx` shows `Rem · <state>` and
-the name field; `CharacterStudio.tsx` holds the Rem / Riya switcher, the
-Safe / Adult toggle, the prompt editor and the custom variants. In BD-ai, call
-`runtime.setActivity('thinking' | 'speaking' | 'reply' | 'error' | 'stopped')`
-from your adapter and add `userMemoryPromptLine(memory)` to the system
-prompt.
+Supported kinds: `timer`, `alarm`, `reminder`, `youtube_search`,
+`maps_directions`, `compose_email`, `compose_message`. Timers and alarms use
+`AlarmClock.ACTION_SET_TIMER` / `ACTION_SET_ALARM`, reminders use
+`Intent.ACTION_INSERT` with `CalendarContract.Events`, YouTube and Maps use
+`ACTION_VIEW`, and mail / SMS use `ACTION_SENDTO`. A draft only: the user taps
+Send in the target app.
 
 ## 6. Theme
 

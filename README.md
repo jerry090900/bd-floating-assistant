@@ -64,7 +64,7 @@ the full model list automatically, and keeps the code small enough to copy into
 - **Android system TTS** (Play / Pause + timer + progress bar) and **Android
   system STT** (Mic chip).
 - **Copy reply**, **Share reply**, **Paste clipboard**, clickable links, **Open
-  App**, **Remember** notes, quick model/profile switcher, long-press quick
+  App**, **Pin note** notes, quick model/profile switcher, long-press quick
   menu (New chat, Speak last reply, Switch provider, Stop, Settings),
   notification actions.
 - **Dark / Light theme** with explicit `colors.text`, `colors.textSecondary` and
@@ -172,48 +172,55 @@ API keys over plain HTTP to a public server.
    profiles are added; existing profiles stay untouched.
 
 ### Bubble and status
-- The floating character is **Rem** or **Riya**, drawn in code with no
-  circle, ring or letter badge. Rem is a polite maid with sky-blue hair;
-  Riya is a playful Indian demon girl with red skin, black horns, a red bindi
-  and a heart-tipped tail. Both breathe, blink, tilt the head when thinking,
-  move the mouth while speaking and pause when hidden or when the screen is
-  off.
-- **Free placement:** she stays where you drop her, anywhere on screen. The
-  optional **Wander around** toggle (double tap → Wander) walks her to a new
-  quiet spot every few seconds. There is no drag-to-close target; use double
-  tap → Hide or the notification.
-- **2-row icon menu:** double tap opens `Chat  Mode  Wander  Dance` and
-  `Nap  Hide  Settings`. `Mode` switches Rem and Riya in one tap.
-- **Mood tags:** a reply may start with `[happy]`, `[thinking]`, `[teasing]`,
-  `[surprised]` or `[sleepy]`. The tag changes only the pose and is removed
-  from the card, the copy, the share text and the speech.
+- **Clean floating bubble:** one crisp circle in the theme surface colour
+  with a slim primary ring. A dot means Ready, a turning arc means Thinking
+  or Reading, and three small bars mean Speaking. No drawn character, no
+  artwork, no mood tags.
+- **Size and opacity:** 44, 52, 60, 68 or 76 dp, and 40, 60, 80 or 100 %
+  opacity, saved on this phone. Double tap keeps the bubble close to the
+  nearest left or right edge, so it is always easy to find.
+- **Auto-tuck in fullscreen:** when an app hides the status bar (a fullscreen
+  video or a game), the bubble tucks small at the edge at 35 % opacity. It
+  returns to your size and opacity when you leave fullscreen.
+- **Quick menu:** double tap opens one compact menu: `Open chat  New chat
+  Speak last  Provider` and `Hide  Stop  Settings`.
 - **Choose bubble image (.gif / .png)** keeps the picked image local. A still
   image keeps its whole picture and transparency (no square crop) and is
   saved in private app storage. An animated `.gif` plays in the bubble
-  (Android 9+) and stops when the bubble is hidden. **Reset to the built-in
-  character** deletes it and she returns.
-- **One tap while she speaks** stops the voice at once, clears the speech
-  pill and returns her to Idle; the card stays closed. One tap while she is
-  quiet is a playful poke, then the card opens or closes.
-- **Character studio** (app screen): pick **Rem** or **Riya**, switch
-  **Safe Mode** / **Adult Mode**, edit the system prompt of each mode, reset
-  it to the built-in text and save a named custom variant. Built-in content
-  stays clean and non-sexual: Adult Mode allows light, tasteful flirting
-  only. Everything is stored on this phone and is never in a provider
-  export.
-- **Riya** keeps her own camera-free look: white saree by default, with the
-  outfit folder `assets/characters/riya/modes/<mode>/outfits/<outfitId>`
-  resolved on the device.
-- Status label: `Ready` = waiting, `Reading screen…` while the screen is read,
-  `Thinking…` when you send a question, `Speaking…` while Android TTS plays a
-  reply. The small dark pill sits above her head and shows the same text.
+  (Android 9+) and stops when the bubble is hidden. **Reset to the default
+  bubble** deletes it.
+- **One tap while it speaks** stops the voice at once and keeps the card
+  closed. One tap while it is quiet opens or closes the card.
+- **Voice-only when minimized:** if the card is closed, an answer is spoken
+  and never drawn as text over another app. A small pill shows only
+  `Thinking…`, `Searching web…` or `Speaking…`.
+- Status label: `Ready`, `Reading screen…`, `Thinking…`, `Searching web…` or
+  `Speaking…`.
 - **Chat stays:** minimize the card during an answer and open it again later;
   the whole chat is still there. **Stop** returns to `Send` at once.
-- **`open YouTube`** (safe phone actions on) launches the app without asking
-  the model, and the pill shows `Opening YouTube…`.
-- **Typing never jumps:** the card stays at the top and only the reply area
-  shrinks while the keyboard is open, so the input box, `Send`/`Stop` and the
-  chips stay visible.
+- **`open youtube app`, `launch Chrome`**: typed or spoken, these launch the
+  app without asking the model, and the pill shows `Opening YouTube…`.
+- **Typing never jumps:** the card is focusable from the first frame, so no
+  window flag changes while Gboard opens. Only the reply area resizes, once
+  the keyboard animation ends, so the input box, `Send`/`Stop` and the chips
+  never blink.
+
+### Everyday commands (no model, no internet)
+
+- **Math:** `18% of 2450`, `250 * 14`, `(1200 + 350) / 3` are answered on the
+  phone in milliseconds.
+- **Timers and alarms:** `set a 5 minute timer`, `set alarm for 7:30 am`,
+  `wake me up at 6 pm` open the Clock app with the values filled in.
+- **Reminders:** `remind me to call the plumber` opens the calendar editor
+  with the title filled in. Nothing is saved until you tap Save.
+- **YouTube and Maps:** `search YouTube for lo-fi beats`,
+  `directions to the airport` open the matching app or browser.
+- **Drafts only:** `email mom@example.com about dinner` and `send a message to
+  9876543210` open a draft. You always tap Send yourself.
+- **One-tap screen chips:** `Summarize`, `Reply`, `Translate` and `Explain`
+  read the screen with the optional screen reader and ask the active model.
+- **Pin note:** one tap saves the last reply as a local note, with no provider
+  export. Notes are stored on this phone and can be copied in the app.
 
 ### Optional screen reader (`OpenPhoneUse` pattern)
 
@@ -236,7 +243,7 @@ is included.
   first).
 - **System TTS / STT**: **Play** speaks the reply; **Mic** listens and sends the
   recognized text.
-- **Notes**: **Remember** saves a note; add/remove them in the app.
+- **Notes**: **Pin note** saves a note; add/remove them in the app.
 - **New Chat**: in the card, long-press menu, notification or app.
 
 ## Folder map

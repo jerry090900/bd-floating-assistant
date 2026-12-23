@@ -4,6 +4,11 @@
  */
 
 export {
+  buildPersonaStateBackup,
+  parsePersonaStateBackup,
+  PERSONA_BACKUP_KIND,
+} from './backup';
+export {
   CUSTOM_PERSONA_ID,
   DEFAULT_PERSONA_STATE,
   activeSystemPrompt,

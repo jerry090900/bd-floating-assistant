@@ -10,15 +10,15 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * Compact 2-row icon menu shown next to the bubble on a double tap:
+ * Compact 2-row menu shown next to the bubble on a double tap:
  *
  * ```
- * Chat   Mode   Wander   Dance
- * Nap    Hide   Settings
+ * Open chat   New chat   Speak last   Provider
+ * Hide bubble Stop       Settings
  * ```
  *
- * Every cell is one big touch target with an emoji icon and a short label, so
- * the menu stays small and the old tall text list is gone.
+ * Every cell is one big touch target with a short label, so the menu stays
+ * small and nothing on it needs a second screen.
  */
 class OverlayQuickMenuView(
   context: Context,
@@ -27,12 +27,12 @@ class OverlayQuickMenuView(
 ) : LinearLayout(context) {
 
   interface Callbacks {
-    fun onQuickChat()
-    fun onQuickMode()
-    fun onQuickWander()
-    fun onQuickDance()
-    fun onQuickNap()
+    fun onQuickOpenChat()
+    fun onQuickNewChat()
+    fun onQuickSpeakLast()
+    fun onQuickSwitchProvider()
     fun onQuickHide()
+    fun onQuickStop()
     fun onQuickSettings()
     fun onDismiss()
   }
@@ -53,18 +53,16 @@ class OverlayQuickMenuView(
       }
     }
 
-    // Row 1: Chat, Mode, Wander, Dance.
     val first = iconRow(context, listOf(
-      Cell("Chat", "💬", ROW_PRIMARY) { callbacks.onQuickChat() },
-      Cell("Mode", "🎭", ROW_TEXT) { callbacks.onQuickMode() },
-      Cell("Wander", "🚶", ROW_TEXT) { callbacks.onQuickWander() },
-      Cell("Dance", "💃", ROW_TEXT) { callbacks.onQuickDance() },
+      Cell("Open chat", "💬", ROW_PRIMARY) { callbacks.onQuickOpenChat() },
+      Cell("New chat", "＋", ROW_TEXT) { callbacks.onQuickNewChat() },
+      Cell("Speak last", "🔊", ROW_TEXT) { callbacks.onQuickSpeakLast() },
+      Cell("Provider", "⇄", ROW_TEXT) { callbacks.onQuickSwitchProvider() },
     ))
     addView(first, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-    // Row 2: Nap, Hide, Settings.
     val second = iconRow(context, listOf(
-      Cell("Nap", "😴", ROW_TEXT) { callbacks.onQuickNap() },
       Cell("Hide", "👁", ROW_TEXT) { callbacks.onQuickHide() },
+      Cell("Stop", "■", ROW_ERROR) { callbacks.onQuickStop() },
       Cell("Settings", "⚙", ROW_TEXT) { callbacks.onQuickSettings() },
     ))
     addView(
@@ -121,12 +119,12 @@ class OverlayQuickMenuView(
       text = "${cell.icon}\n${cell.label}"
       contentDescription = cell.label
       gravity = Gravity.CENTER
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
       setTypeface(typeface, if (cell.kind == ROW_PRIMARY) Typeface.BOLD else Typeface.NORMAL)
       setLineSpacing(dp(2).toFloat(), 1f)
-      setPadding(dp(6), dp(7), dp(6), dp(7))
+      setPadding(dp(4), dp(7), dp(4), dp(7))
       minHeight = dp(52)
-      minWidth = dp(56)
+      minWidth = dp(44)
       isClickable = true
       isFocusable = true
       setOnClickListener { cell.onClick.invoke() }

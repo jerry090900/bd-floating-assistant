@@ -52,6 +52,7 @@ class OverlayAssistantCardView(
     fun onOpenApp()
     fun onOpenLink(url: String)
     fun onReadScreen()
+    fun onScreenQuickAction(action: String)
     fun onToggleWebSearch()
     fun onScreenActionConfirmed()
     fun onScreenActionCancelled()
@@ -86,7 +87,6 @@ class OverlayAssistantCardView(
    * only resize the reply ScrollView, so these controls never blink.
    */
   private val bottomActionBar: LinearLayout
-  private var characterName = "Rem"
 
   private var generating = false
   private var listening = false
@@ -105,12 +105,12 @@ class OverlayAssistantCardView(
       gravity = Gravity.CENTER_VERTICAL
     }
     characterView = TextView(context).apply {
-      text = characterName
+      text = BADGE
       gravity = Gravity.CENTER
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
       setTypeface(typeface, Typeface.BOLD)
       setTextColor(palette.onPrimary)
-      contentDescription = characterName
+      contentDescription = "BD Assistant"
     }
     header.addView(
       characterView,
@@ -125,7 +125,7 @@ class OverlayAssistantCardView(
       gravity = Gravity.CENTER_VERTICAL
     }
     titleView = TextView(context).apply {
-      text = characterName
+      text = TITLE
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
       setTypeface(typeface, Typeface.BOLD)
       setTextColor(palette.text)
@@ -322,10 +322,22 @@ class OverlayAssistantCardView(
         },
       )
     }
+    addChip(makeChipButton("Summarize", "Summarize what is on screen") {
+      callbacks.onScreenQuickAction("summarize")
+    })
+    addChip(makeChipButton("Reply", "Draft a reply to what is on screen") {
+      callbacks.onScreenQuickAction("reply")
+    })
+    addChip(makeChipButton("Translate", "Translate the screen text to English") {
+      callbacks.onScreenQuickAction("translate")
+    })
+    addChip(makeChipButton("Explain", "Explain what is on screen") {
+      callbacks.onScreenQuickAction("explain")
+    })
+    addChip(makeChipButton("Read screen", "Read the current screen as text") { callbacks.onReadScreen() })
     addChip(makeChipButton("Copy", "Copy reply") { callbacks.onCopyReply() })
     addChip(makeChipButton("Share", "Share reply") { callbacks.onShareReply() })
     addChip(makeChipButton("Paste", "Use clipboard as question") { callbacks.onPasteClipboard() })
-    addChip(makeChipButton("Read screen", "Read the current screen as text") { callbacks.onReadScreen() })
     webSearchButton = makeChipButton("Web: Auto", "Switch web search Off, Auto or On") {
       callbacks.onToggleWebSearch()
     }
@@ -333,7 +345,7 @@ class OverlayAssistantCardView(
     addChip(makeChipButton("New", "New chat") { callbacks.onNewChat() })
     micButton = makeChipButton("Mic", "Voice input") { callbacks.onVoiceToggle() }
     addChip(micButton)
-    addChip(makeChipButton("Remember", "Remember this reply") { callbacks.onRememberLast() })
+    addChip(makeChipButton("Pin note", "Pin this reply as a note") { callbacks.onRememberLast() })
     modelButton = makeChipButton("Model", "Switch model") { callbacks.onCycleModel() }
     addChip(modelButton)
     chipScroll.addView(
@@ -634,21 +646,6 @@ class OverlayAssistantCardView(
     modelButton.contentDescription = "Switch model. Current: $clean"
   }
 
-  /** Name of the active character: "Rem" or "Riya". */
-  fun setCharacterName(name: String) {
-    val clean = name.trim().ifEmpty { "Rem" }
-    if (clean == characterName) {
-      return
-    }
-    characterName = clean
-    // The round badge is 48 dp: shorten the type for a longer name.
-    characterView.setTextSize(
-      TypedValue.COMPLEX_UNIT_SP,
-      if (clean.length <= 3) 15f else 11f,
-    )
-    updateCharacterBadge()
-  }
-
   /** Show the status label: Ready, Reading screen…, Thinking… or Speaking…. */
   fun setCharacterState(state: String?) {
     val next = FloatingAssistantAvatar.normalizeState(state)
@@ -677,9 +674,9 @@ class OverlayAssistantCardView(
 
   private fun updateCharacterBadge() {
     characterView.contentDescription =
-      "$characterName, ${FloatingAssistantAvatar.stateLabel(characterState)}"
-    titleView.text = characterName
-    characterView.text = characterName
+      "BD Assistant, ${FloatingAssistantAvatar.stateLabel(characterState)}"
+    titleView.text = TITLE
+    characterView.text = BADGE
   }
 
   /** Show the confirmation prompt before a sensitive screen action runs. */
@@ -746,6 +743,8 @@ class OverlayAssistantCardView(
 
   companion object {
     private const val PROGRESS_MAX = 1000
+    private const val TITLE = "BD Assistant"
+    private const val BADGE = "BD"
     const val EMPTY_TEXT = "Ask BD Assistant anything. Tap Mic to talk, or type below."
     private val URL_REGEX = Regex("(?i)\\b(?:https?://|www\\.)[^\\s<>\"']+")
   }

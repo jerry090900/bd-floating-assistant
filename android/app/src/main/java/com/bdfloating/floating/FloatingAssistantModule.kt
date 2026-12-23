@@ -352,30 +352,20 @@ class FloatingAssistantModule(
     mainHandler.post { FloatingAssistantService.instance?.setModelLabel(text) }
   }
 
-  /** Draw Rem or Riya in the overlay, and keep the choice after a restart. */
+  /** Run one local daily intent (timer, alarm, reminder, link or draft). */
   @ReactMethod
-  fun setCharacter(characterId: String?, name: String?) {
-    val id = characterId?.trim().orEmpty()
-    val label = name?.trim().orEmpty()
-    val service = FloatingAssistantService.instance
-    if (service != null) {
-      service.applyCharacterFromHost(id, label)
+  fun performDailyAction(kind: String?, argsJson: String?) {
+    val clean = kind?.trim().orEmpty()
+    if (clean.isEmpty()) {
       return
     }
-    // The overlay is stopped: remember the choice for the next start.
-    val clean = if (id.equals(OverlayBubbleView.CHARACTER_RIYA, ignoreCase = true)) {
-      OverlayBubbleView.CHARACTER_RIYA
-    } else {
-      OverlayBubbleView.CHARACTER_REM
+    val args = argsJson ?: "{}"
+    val service = FloatingAssistantService.instance
+    if (service != null) {
+      service.performDailyActionFromHost(clean, args)
+      return
     }
-    reactContext
-      .getSharedPreferences(
-        FloatingAssistantService.PREFS_NAME,
-        Context.MODE_PRIVATE,
-      )
-      .edit()
-      .putString(FloatingAssistantService.KEY_CHARACTER, clean)
-      .apply()
+    FloatingDailyIntentLauncher.launch(reactContext, clean, args)
   }
 
   @ReactMethod

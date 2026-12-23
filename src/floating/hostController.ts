@@ -4,12 +4,15 @@ import {
   floatingBridge,
   isFloatingNativeAvailable,
   type FloatingAskEvent,
+  type FloatingOpenAppEvent,
   type FloatingRememberEvent,
   type FloatingSpeakEvent,
   type FloatingVoiceErrorEvent,
 } from './bridge';
 import { composeSystemPrompt } from './apiClient';
+import { mathReply, parseDailyIntent, type DailyIntent } from './dailyActions';
 import { friendlyErrorMessage, isAbortError } from './errors';
+import { evaluateMath, normalizeMathInput } from './mathEval';
 import { useFloatingStore } from './floatingStore';
 import { createNativeAdapter } from './nativeAdapter';
 import {
@@ -49,6 +52,7 @@ import { createStreamBatcher, type StreamBatcher } from './streamThrottle';
 import { runFloatingWebResearch } from './webSearch';
 import type {
   FloatingAskChunkListener,
+  FloatingConversationMessage,
   FloatingHostAdapter,
   FloatingPlaybackProgress,
 } from './types';
@@ -104,6 +108,25 @@ function canSpeak(adapter: FloatingHostAdapter): boolean {
 
 function makeId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/**
+ * Answer a whole local command before any network call: a math expression,
+ * a timer, an alarm, a reminder, a YouTube search, directions or a message
+ * draft. Returns null for normal chat.
+ */
+export function resolveLocalAnswer(
+  prompt: string,
+): { reply: string; intent?: DailyIntent } | null {
+  const intent = parseDailyIntent(prompt);
+  if (intent) {
+    return { reply: intent.reply, intent };
+  }
+  const result = evaluateMath(prompt);
+  if (result) {
+    return { reply: mathReply(normalizeMathInput(prompt), result) };
+  }
+  return null;
 }
 
 function buildRememberNote(prompt: string, reply: string): string {
@@ -270,6 +293,32 @@ export function connectFloatingHost(
           adapter.onStopAsk?.();
         }
         stopSpeaking();
+
+        // Math and daily commands never reach the model: no tokens, no
+        // internet, instant answer.
+        const local = resolveLocalAnswer(prompt);
+        if (local) {
+          activeAskId = requestId;
+          store.getState().beginAsk(prompt);
+          setBubbleState('thinking');
+          if (local.intent && isFloatingNativeAvailable()) {
+            floatingBridge.performDailyAction(
+              local.intent.kind,
+              JSON.stringify(local.intent.args),
+            );
+          }
+          store.getState().completeAsk(local.reply);
+          setBubbleState('idle');
+          store.getState().setStatusMessage(
+            local.intent ? 'Done on this phone.' : 'Answered on this phone.',
+          );
+          persistHistory(store.getState().messages).catch(() => undefined);
+          if (isFloatingNativeAvailable()) {
+            floatingBridge.sendReply(requestId, local.reply);
+          }
+          activeAskId = null;
+          return;
+        }
 
         const state = store.getState();
         const history = state.messages.map(message => ({
@@ -560,9 +609,41 @@ export function connectFloatingHost(
   );
 
   subscriptions.push(
-    addFloatingEventListener<Record<string, never>>(
+    addFloatingEventListener<FloatingOpenAppEvent>(
       FLOATING_EVENTS.openApp,
-      () => {
+      event => {
+        // The overlay sends its finished chat pairs, so the main app shows
+        // the same conversation and the user can continue it there.
+        const pairs = Array.isArray(event?.transcript) ? event.transcript : [];
+        if (pairs.length > 0) {
+          const now = Date.now();
+          const messages: FloatingConversationMessage[] = [];
+          pairs.forEach((pair, index) => {
+            const prompt =
+              typeof pair?.prompt === 'string' ? pair.prompt : '';
+            const reply = typeof pair?.reply === 'string' ? pair.reply : '';
+            if (prompt) {
+              messages.push({
+                id: `h-u-${index}-${now}`,
+                role: 'user',
+                content: prompt,
+                createdAt: now + index * 2,
+              });
+            }
+            if (reply) {
+              messages.push({
+                id: `h-a-${index}-${now}`,
+                role: 'assistant',
+                content: reply,
+                createdAt: now + index * 2 + 1,
+              });
+            }
+          });
+          if (messages.length > 0) {
+            store.getState().setMessages(messages);
+            persistHistory(store.getState().messages).catch(() => undefined);
+          }
+        }
         adapter.onOpenMainApp();
       },
     ),

@@ -1,4 +1,3 @@
-import { defaultCharacterState, loadCharacterState } from '../characters';
 import { floatingBridge, isFloatingNativeAvailable } from './bridge';
 import {
   MAX_HISTORY_MESSAGES,
@@ -354,16 +353,12 @@ export async function hydrateFloatingStore(): Promise<void> {
     history,
     storedProviders,
     screenActionsEnabled,
-    character,
   ] = await Promise.all([
     loadSettings(),
     loadNotes(),
     loadHistory(),
     loadProviderState(),
     loadScreenActionsEnabled(),
-    loadCharacterState({ read: readValue, write: writeValue }).catch(() =>
-      defaultCharacterState(),
-    ),
   ]);
   let providerState = storedProviders;
   if (!providerState) {
@@ -388,7 +383,6 @@ export async function hydrateFloatingStore(): Promise<void> {
     providerState: syncedState,
     notes,
     messages: history,
-    character,
     screenActionsEnabled,
     hydrated: true,
   });

@@ -1,9 +1,5 @@
 import { create } from 'zustand';
 import {
-  defaultCharacterState,
-  type CharacterStoreState,
-} from '../characters';
-import {
   createDefaultProviderState,
   type FloatingProviderState,
 } from './providerStore';
@@ -37,8 +33,6 @@ export interface FloatingAssistantState {
   providerState: FloatingProviderState;
   notes: FloatingNote[];
   messages: FloatingConversationMessage[];
-  /** Active character, Safe / Adult mode and editable prompts. */
-  character: CharacterStoreState;
   hydrated: boolean;
   /** Opt-in screen actions. Off by default. */
   screenActionsEnabled: boolean;
@@ -55,7 +49,6 @@ export interface FloatingAssistantState {
   addNote: (text: string) => void;
   removeNote: (id: string) => void;
   setMessages: (messages: FloatingConversationMessage[]) => void;
-  setCharacterState: (state: CharacterStoreState) => void;
   setHydrated: (hydrated: boolean) => void;
   setScreenActionsEnabled: (enabled: boolean) => void;
   beginAsk: (prompt: string) => void;
@@ -108,7 +101,6 @@ export const useFloatingStore = create<FloatingAssistantState>()(set => ({
   providerState: createDefaultProviderState(),
   notes: [],
   messages: [],
-  character: defaultCharacterState(),
   hydrated: false,
   screenActionsEnabled: false,
 
@@ -162,9 +154,6 @@ export const useFloatingStore = create<FloatingAssistantState>()(set => ({
   },
   setMessages(messages) {
     set({ messages: trimMessages(messages) });
-  },
-  setCharacterState(character) {
-    set({ character });
   },
   setHydrated(hydrated) {
     set({ hydrated });
