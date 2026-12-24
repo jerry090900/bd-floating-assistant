@@ -40,6 +40,7 @@ import com.bdfloating.R
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.WritableArray
 import com.facebook.react.bridge.WritableMap
+import java.io.File
 import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
@@ -102,6 +103,9 @@ class FloatingAssistantService :
     /** How long the card waits for the host model list before a fallback. */
     private const val MODEL_LIST_TIMEOUT_MS = 1500L
     private const val REQUEST_OPEN_APP = 71
+  /** Rem falls asleep after this long without bubble activity. */
+  private const val ASSISTANT_IDLE_SLEEP_MS = 30_000L
+  private const val DEFAULT_ASSISTANT_NAME = "Rem"
     /** Leftover mood tags from older saved replies are never shown. */
     private val TAG_PATTERN = Regex(
       "\\[(?:happy|sad|angry|teasing|playful|excited|sleepy|sleeping|bored|surprised|shy|love|neutral|thinking|speaking|idle|error)]",
@@ -174,6 +178,19 @@ class FloatingAssistantService :
   private var bubbleDragging = false
   /** True while the bubble is tucked small and quiet over a fullscreen app. */
   private var fullscreenTucked = false
+
+  // Assistant pack layer: 12 states with short reactions over a base state.
+  // Mirrors src/assistants/stateMachine.ts.
+  private var assistantPackDir: File? = null
+  private var assistantName = DEFAULT_ASSISTANT_NAME
+  private var typingInCard = false
+  private var assistantTransient = ""
+  private var assistantTransientUntil = 0L
+  private var assistantLastActiveAt = 0L
+  private val assistantTickRunnable = Runnable {
+    refreshAssistantVisualState()
+    scheduleAssistantTick()
+  }
   private var lastImeBottom = 0
   /** Hold-to-talk and card-minimized asks speak the reply instead of opening. */
   private var speakReplyWhenDone = false
@@ -319,6 +336,7 @@ class FloatingAssistantService :
     instance = this
     windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
     readBubbleAppearance()
+    initAssistantPack()
     restoreTranscript()
     createNotificationChannel()
     // Build the launchable app index once, in the background, so "open
@@ -605,6 +623,8 @@ class FloatingAssistantService :
       this.palette = this@FloatingAssistantService.palette
       listener = this@FloatingAssistantService
     }
+    bubble.assistantPackDir = assistantPackDir
+    bubble.assistantState = "idle"
     bubble.overlayMode = overlayMode
     bubble.bubbleSizeDp = if (fullscreenTucked) TUCK_SIZE_DP else bubbleSizeDp
     bubble.edgeHandleHeightDp = if (fullscreenTucked && overlayMode == OverlayBubbleView.MODE_EDGE_HANDLE) {
@@ -637,7 +657,11 @@ class FloatingAssistantService :
       windowManager.addView(bubble, params)
       bubbleView = bubble
       bubbleParams = params
+      updateBubbleMirror(bubble, params, bounds)
       scheduleFullscreenCheck()
+      scheduleAssistantTick()
+      markAssistantActivity()
+      playAssistantReaction("wave", 1200L)
       true
     } catch (_: Throwable) {
       bubbleView = null
@@ -652,6 +676,7 @@ class FloatingAssistantService :
     }
     bubbleView?.palette = palette
     cardView?.applyPalette(palette)
+    cardView?.setAssistantName(assistantName)
     quickMenuView?.applyPalette(palette)
   }
 
@@ -804,9 +829,15 @@ class FloatingAssistantService :
       hideQuickMenu()
       return
     }
+    markAssistantActivity()
     if (bubbleView?.statusState == "speaking" || tts?.isSpeaking() == true) {
       stopSpeechFromTap()
       return
+    }
+    // The facing side picks the tap sheet: mirrored on the right edge.
+    if (!isGenerating) {
+      playAssistantReaction(if (bubbleView?.mirrored == true) "tapRight" else "tapLeft", 400L)
+      runCatching { AssistantPackManager.recordBond(this, "tap") }
     }
     toggleCard()
   }
@@ -817,20 +848,25 @@ class FloatingAssistantService :
       hideQuickMenu()
       return
     }
+    markAssistantActivity()
     showQuickMenu()
   }
 
   /** Press and hold: read the screen and start live voice captions. */
   override fun onBubbleHoldStart() {
     hideQuickMenu()
+    markAssistantActivity()
+    playAssistantReaction("special", 1200L)
     startHoldCapture()
   }
 
   override fun onBubbleHoldEnd() {
+    markAssistantActivity()
     finishHoldCapture(send = true)
   }
 
   override fun onBubbleHoldCancel() {
+    markAssistantActivity()
     finishHoldCapture(send = false)
   }
 
@@ -860,6 +896,7 @@ class FloatingAssistantService :
 
   override fun onBubbleDragStart(rawX: Float, rawY: Float) {
     hideQuickMenu()
+    markAssistantActivity()
     bubbleDragging = true
     snapAnimator?.cancel()
     snapAnimator = null
@@ -891,7 +928,10 @@ class FloatingAssistantService :
       bounds.height,
       height,
     )
-    bubbleView?.let { updateViewLayoutSafely(it, params) }
+    bubbleView?.let {
+      updateViewLayoutSafely(it, params)
+      updateBubbleMirror(it, params, bounds)
+    }
     if (petPillView != null) {
       positionPetPill()
     }
@@ -916,6 +956,16 @@ class FloatingAssistantService :
     if (swipedInward && !cardShown) {
       showCard()
     }
+  }
+
+  /** Mirror Rem on the right edge so the sprite faces inward. */
+  private fun updateBubbleMirror(
+    view: OverlayBubbleView,
+    params: WindowManager.LayoutParams,
+    bounds: ScreenBounds,
+  ) {
+    val size = view.bubbleSizePx
+    view.mirrored = params.x + size / 2 > bounds.width / 2
   }
 
   private fun snapBubble(animate: Boolean) {
@@ -946,6 +996,7 @@ class FloatingAssistantService :
       params.x = targetX
       params.y = targetY
       updateViewLayoutSafely(view, params)
+      updateBubbleMirror(view, params, bounds)
       return
     }
 
@@ -959,6 +1010,7 @@ class FloatingAssistantService :
         current.x = FloatingAssistantGeometry.lerp(startX, targetX, fraction)
         current.y = FloatingAssistantGeometry.lerp(startY, targetY, fraction)
         updateViewLayoutSafely(view, current)
+        updateBubbleMirror(view, current, bounds)
       }
     }
     snapAnimator = animator
@@ -1639,7 +1691,14 @@ class FloatingAssistantService :
   // ---------------------------------------------------------------------------
 
   override fun onSend(prompt: String) {
+    typingInCard = false
     startAsk(prompt)
+  }
+
+  override fun onTypingChanged(typing: Boolean) {
+    typingInCard = typing
+    markAssistantActivity()
+    refreshAssistantVisualState()
   }
 
   private fun startAsk(prompt: String, speakWhenDone: Boolean = false) {
@@ -2519,6 +2578,9 @@ class FloatingAssistantService :
     cardView?.setReplyText(buildTranscriptText())
     cardView?.updatePlayback(0.0, 0.0, false)
     setBubbleStateInternal("idle")
+    markAssistantActivity()
+    runCatching { AssistantPackManager.recordBond(this, "answer") }
+    playAssistantReaction("notification", 1500L)
     // A minimized ask (hold-to-talk, or the user collapsed the card while
     // thinking) speaks the answer and never re-opens the card.
     val speakAloud = speakReplyWhenDone || !cardShown
@@ -2561,6 +2623,7 @@ class FloatingAssistantService :
     cardView?.setReplyText(buildTranscriptText())
     cardView?.updatePlayback(0.0, 0.0, false)
     setBubbleStateInternal("idle")
+    playAssistantReaction("error", 1800L)
     // A closed card never shows error text over another app.
     if (!cardShown) {
       showPetPillHint(text)
@@ -2573,8 +2636,113 @@ class FloatingAssistantService :
 
   fun markPlaybackStopped() {
     cardView?.updatePlayback(0.0, 0.0, false)
+    markAssistantActivity()
+    refreshAssistantVisualState()
     // Speech is over: clear the activity pill.
     refreshPetPill()
+  }
+
+  // ---------------------------------------------------------------------------
+  // Assistant pack 12-state model (mirror of src/assistants/stateMachine.ts)
+  // ---------------------------------------------------------------------------
+
+  /** Cache the active pack folder and display name. Safe to call any time. */
+  private fun initAssistantPack() {
+    runCatching { AssistantPackManager.ensureBundledRem(this) }
+    runCatching { AssistantPackManager.migrateLegacyPets(this) }
+    if (runCatching { AssistantPackManager.activePackId(this) }.getOrDefault("").isEmpty()) {
+      runCatching { AssistantPackManager.activatePack(this, AssistantPackFormat.DEFAULT_PACK_ID) }
+    }
+    refreshAssistantPack()
+  }
+
+  private fun refreshAssistantPack() {
+    assistantPackDir = runCatching {
+      val id = AssistantPackManager.activePackId(this)
+        .ifEmpty { AssistantPackFormat.DEFAULT_PACK_ID }
+      val dir = AssistantPackManager.packFolder(this, id)
+      if (File(dir, "pack.json").isFile) dir else null
+    }.getOrNull()
+      ?: runCatching {
+        AssistantPackManager.packFolder(this, AssistantPackFormat.DEFAULT_PACK_ID)
+      }.getOrNull()
+    assistantName = runCatching { AssistantPackManager.activeName(this) }
+      .getOrDefault("")
+      .ifEmpty { DEFAULT_ASSISTANT_NAME }
+    bubbleView?.let { view ->
+      view.assistantPackDir = assistantPackDir
+      view.refreshAvatar()
+    }
+    cardView?.setAssistantName(assistantName)
+  }
+
+  private fun markAssistantActivity() {
+    assistantLastActiveAt = SystemClock.elapsedRealtime()
+  }
+
+  private fun scheduleAssistantTick() {
+    mainHandler.removeCallbacks(assistantTickRunnable)
+    if (!bubbleHidden && bubbleView != null && !shuttingDown) {
+      mainHandler.postDelayed(assistantTickRunnable, 1000L)
+    }
+  }
+
+  /** Base state from the overlay, the card and the idle timer. */
+  private fun computeAssistantBaseState(): String {
+    if (fullscreenTucked || bubbleHidden) {
+      return "sleep"
+    }
+    val bubbleState = bubbleView?.statusState
+    if (
+      isGenerating ||
+      bubbleState == "thinking" ||
+      bubbleState == "searching" ||
+      bubbleState == "reading"
+    ) {
+      return "thinking"
+    }
+    if (bubbleState == "speaking" || tts?.isSpeaking() == true) {
+      return "working"
+    }
+    if (cardShown || typingInCard) {
+      return "attention"
+    }
+    val now = SystemClock.elapsedRealtime()
+    if (assistantLastActiveAt > 0L && now - assistantLastActiveAt > ASSISTANT_IDLE_SLEEP_MS) {
+      return "sleep"
+    }
+    return "idle"
+  }
+
+  /** Push the state the sprite should show: a short reaction over the base. */
+  private fun refreshAssistantVisualState() {
+    val base = computeAssistantBaseState()
+    val now = SystemClock.elapsedRealtime()
+    if (assistantTransient.isNotEmpty() && now >= assistantTransientUntil) {
+      assistantTransient = ""
+    }
+    val active = assistantTransient
+    val state = if (
+      active.isNotEmpty() &&
+      now < assistantTransientUntil &&
+      base != "thinking" &&
+      base != "working"
+    ) {
+      active
+    } else {
+      base
+    }
+    bubbleView?.assistantState = state
+  }
+
+  private fun playAssistantReaction(state: String, durationMs: Long) {
+    if (state !in AssistantPackFormat.STATES) {
+      return
+    }
+    assistantTransient = state
+    assistantTransientUntil = SystemClock.elapsedRealtime() + durationMs
+    refreshAssistantVisualState()
+    scheduleAssistantTick()
   }
 
   fun setBubbleState(state: String) {
@@ -2593,6 +2761,8 @@ class FloatingAssistantService :
     val changed = bubbleView?.statusState != clean
     bubbleView?.statusState = clean
     setCharacterStateInternal(clean)
+    markAssistantActivity()
+    refreshAssistantVisualState()
     updateFullscreenTuckState()
     refreshPetPill()
     if (changed || state == "idle") {
@@ -2644,6 +2814,10 @@ class FloatingAssistantService :
 
   fun showStatusFromHost(message: String, isError: Boolean) {
     cardView?.setStatus(message, isError)
+    if (isError) {
+      markAssistantActivity()
+      playAssistantReaction("error", 1800L)
+    }
   }
 
   /** Web search mode: "off", "auto" or "on". Auto is the default. */
@@ -2746,16 +2920,55 @@ class FloatingAssistantService :
     getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
       .getBoolean(KEY_SCREEN_ACTIONS, false)
 
-  /** Reload the bubble image after the user picked or reset it in the app. */
+  /**
+   * Reload the bubble image or the active assistant pack after the user
+   * changed it in the app.
+   */
   fun refreshBubbleAvatar() {
-    mainHandler.post { bubbleView?.refreshAvatar() }
+    mainHandler.post {
+      refreshAssistantPack()
+      bubbleView?.refreshAvatar()
+      markAssistantActivity()
+      refreshAssistantVisualState()
+    }
+  }
+
+  /** Short assistant reaction from the host, for example `special`. */
+  fun playAssistantStateFromHost(state: String) {
+    mainHandler.post {
+      val clean = state.trim()
+      val duration = when (clean) {
+        "wave" -> 1200L
+        "dance" -> 1600L
+        "special" -> 1200L
+        "notification" -> 1500L
+        "tapLeft", "tapRight" -> 400L
+        "working" -> 2500L
+        "error" -> 1800L
+        else -> 0L
+      }
+      if (duration > 0L) {
+        markAssistantActivity()
+        playAssistantReaction(clean, duration)
+      }
+    }
   }
 
   /** Run one local daily intent (timer, alarm, reminder, link, draft). */
   fun performDailyActionFromHost(kind: String, argsJson: String) {
     mainHandler.post {
+      markAssistantActivity()
+      playAssistantReaction("working", 1200L)
       val result = FloatingDailyIntentLauncher.launch(this, kind, argsJson)
       cardView?.setStatus(result, false)
+      // Done: a short dance, or the notification pose for a reminder.
+      mainHandler.postDelayed({
+        if (!shuttingDown) {
+          markAssistantActivity()
+          val reaction = if (kind.trim().lowercase() == "reminder") "notification" else "dance"
+          playAssistantReaction(reaction, 1600L)
+        }
+      }, 1200L)
     }
   }
 
@@ -3075,6 +3288,8 @@ class FloatingAssistantService :
 
   private fun removeAllOverlayViews() {
     shuttingDown = true
+    mainHandler.removeCallbacks(assistantTickRunnable)
+    assistantTransient = ""
     snapAnimator?.cancel()
     snapAnimator = null
     hideQuickMenu()

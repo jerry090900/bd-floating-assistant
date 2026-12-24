@@ -18,6 +18,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.BaseActivityEventListener
 import com.facebook.react.bridge.Promise
@@ -28,7 +29,10 @@ import com.facebook.react.bridge.WritableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.facebook.react.modules.core.PermissionAwareActivity
 import com.facebook.react.modules.core.PermissionListener
+import java.io.File
 import java.io.FileOutputStream
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.roundToInt
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
@@ -49,6 +53,9 @@ class FloatingAssistantModule(
   private val storageExecutor = Executors.newSingleThreadExecutor()
 
   private var pendingImagePick: Promise? = null
+  private var pendingAssistantZip: Promise? = null
+  private var pendingAssistantPng: Promise? = null
+  private var pendingAssistantPngMultiple = false
   private var pendingPersonaSave: Promise? = null
   private var pendingPersonaJson = ""
   private var pendingPersonaOpen: Promise? = null
@@ -64,6 +71,8 @@ class FloatingAssistantModule(
         REQUEST_PICK_BUBBLE_IMAGE -> finishImagePick(resultCode, data)
         REQUEST_SAVE_PERSONA -> finishPersonaSave(resultCode, data)
         REQUEST_OPEN_PERSONA -> finishPersonaOpen(resultCode, data)
+        REQUEST_PICK_ASSISTANT_ZIP -> finishAssistantZipPick(resultCode, data)
+        REQUEST_PICK_ASSISTANT_PNG -> finishAssistantPngPick(resultCode, data)
       }
     }
   }
@@ -344,6 +353,316 @@ class FloatingAssistantModule(
   fun setBubbleState(state: String?) {
     val clean = state ?: "idle"
     mainHandler.post { FloatingAssistantService.instance?.setBubbleState(clean) }
+  }
+
+  /** Short assistant reaction from JS, for example `special`. */
+  @ReactMethod
+  fun setAssistantState(state: String?) {
+    val clean = state?.trim().orEmpty()
+    if (clean.isEmpty()) {
+      return
+    }
+    mainHandler.post { FloatingAssistantService.instance?.playAssistantStateFromHost(clean) }
+  }
+
+  private fun refreshAssistantBubbleOnMain() {
+    mainHandler.post { FloatingAssistantService.instance?.refreshBubbleAvatar() }
+  }
+
+  /** Pick a `.zip` assistant pack, copy it to the cache, validate and install. */
+  @ReactMethod
+  fun importAssistantPackZip(promise: Promise) {
+    if (pendingAssistantZip != null) {
+      promise.resolve("")
+      return
+    }
+    val activity = reactContext.currentActivity
+    if (activity == null) {
+      promise.resolve("")
+      return
+    }
+    pendingAssistantZip = promise
+    try {
+      val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = "*/*"
+        putExtra(
+          Intent.EXTRA_MIME_TYPES,
+          arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"),
+        )
+      }
+      activity.startActivityForResult(intent, REQUEST_PICK_ASSISTANT_ZIP)
+    } catch (_: Throwable) {
+      pendingAssistantZip = null
+      promise.resolve(errorJson("No file picker is available."))
+    }
+  }
+
+  /** Pick one sheet PNG or several frame PNGs for the Assistant Studio. */
+  @ReactMethod
+  fun pickAssistantPng(multiple: Boolean, promise: Promise) {
+    if (pendingAssistantPng != null) {
+      promise.resolve("[]")
+      return
+    }
+    val activity = reactContext.currentActivity
+    if (activity == null) {
+      promise.resolve("[]")
+      return
+    }
+    pendingAssistantPng = promise
+    pendingAssistantPngMultiple = multiple
+    try {
+      val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = "image/png"
+        if (multiple) {
+          putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+      }
+      activity.startActivityForResult(intent, REQUEST_PICK_ASSISTANT_PNG)
+    } catch (_: Throwable) {
+      pendingAssistantPng = null
+      pendingAssistantPngMultiple = false
+      promise.resolve("[]")
+    }
+  }
+
+  @ReactMethod
+  fun listAssistantPacks(promise: Promise) {
+    storageExecutor.execute {
+      val result = try {
+        AssistantPackManager.listPacksJson(reactContext)
+      } catch (_: Throwable) {
+        "[]"
+      }
+      promise.resolve(result)
+    }
+  }
+
+  @ReactMethod
+  fun getAssistantActive(promise: Promise) {
+    storageExecutor.execute {
+      val result = try {
+        AssistantPackManager.activeJson(reactContext)
+      } catch (_: Throwable) {
+        "{}"
+      }
+      promise.resolve(result)
+    }
+  }
+
+  @ReactMethod
+  fun activateAssistantPack(packId: String?, promise: Promise) {
+    val id = packId?.trim().orEmpty()
+    storageExecutor.execute {
+      val ok = try {
+        AssistantPackManager.activatePack(reactContext, id)
+      } catch (_: Throwable) {
+        false
+      }
+      if (ok) {
+        refreshAssistantBubbleOnMain()
+      }
+      promise.resolve(ok)
+    }
+  }
+
+  @ReactMethod
+  fun deleteAssistantPack(packId: String?, promise: Promise) {
+    val id = packId?.trim().orEmpty()
+    storageExecutor.execute {
+      val ok = try {
+        AssistantPackManager.deletePack(reactContext, id)
+      } catch (_: Throwable) {
+        false
+      }
+      if (ok) {
+        refreshAssistantBubbleOnMain()
+      }
+      promise.resolve(ok)
+    }
+  }
+
+  @ReactMethod
+  fun getAssistantStore(packId: String?, promise: Promise) {
+    val id = packId?.trim().orEmpty()
+    storageExecutor.execute {
+      val result = try {
+        AssistantPackManager.readStoreJson(reactContext, id)
+      } catch (_: Throwable) {
+        ""
+      }
+      promise.resolve(result)
+    }
+  }
+
+  @ReactMethod
+  fun buildAssistantPack(requestJson: String?, promise: Promise) {
+    val body = requestJson ?: ""
+    storageExecutor.execute {
+      val result = try {
+        AssistantPackManager.buildFromStudio(reactContext, body)
+      } catch (t: Throwable) {
+        errorJson(t.message ?: "Could not build the assistant pack.")
+      }
+      val ok = runCatching { JSONObject(result).optBoolean("ok", false) }.getOrDefault(false)
+      if (ok) {
+        refreshAssistantBubbleOnMain()
+      }
+      promise.resolve(result)
+    }
+  }
+
+  /** Zip `assistants/<id>/` into `<id>-pack.zip` and open the share sheet. */
+  @ReactMethod
+  fun exportAssistantPackZip(packId: String?, promise: Promise) {
+    val id = packId?.trim().orEmpty()
+    storageExecutor.execute {
+      val outcome = try {
+        AssistantPackManager.exportZip(reactContext, id)
+      } catch (t: Throwable) {
+        AssistantPackManager.ZipOutcome(false, t.message ?: "Could not export the pack.", null)
+      }
+      val file = outcome.file
+      if (!outcome.ok || file == null) {
+        promise.resolve(errorJson(outcome.error ?: "Could not export the pack."))
+        return@execute
+      }
+      val shared = shareZipFile(file)
+      promise.resolve(
+        JSONObject().apply {
+          put("ok", true)
+          put("path", file.absolutePath)
+          put("shared", shared)
+        }.toString(),
+      )
+    }
+  }
+
+  private fun errorJson(message: String): String =
+    JSONObject().apply {
+      put("ok", false)
+      put("error", message)
+    }.toString()
+
+  private fun shareZipFile(file: File): Boolean {
+    val activity = reactContext.currentActivity ?: return false
+    mainHandler.post {
+      try {
+        val uri = FileProvider.getUriForFile(
+          reactContext,
+          "${reactContext.packageName}.assistantfiles",
+          file,
+        )
+        val send = Intent(Intent.ACTION_SEND).apply {
+          type = "application/zip"
+          putExtra(Intent.EXTRA_STREAM, uri)
+          putExtra(Intent.EXTRA_SUBJECT, file.name)
+          clipData = ClipData.newUri(reactContext.contentResolver, file.name, uri)
+          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        activity.startActivity(Intent.createChooser(send, "Share or save assistant pack"))
+      } catch (_: Throwable) {
+        // The .zip is still saved in the app cache.
+      }
+    }
+    return true
+  }
+
+  private fun finishAssistantZipPick(resultCode: Int, data: Intent?) {
+    val promise = pendingAssistantZip ?: return
+    pendingAssistantZip = null
+    val uri = data?.data
+    if (resultCode != Activity.RESULT_OK || uri == null) {
+      promise.resolve("")
+      return
+    }
+    storageExecutor.execute {
+      val result = try {
+        reactContext.contentResolver.openInputStream(uri)?.use { input ->
+          // Android 17 providers can close a stream early: copy it first.
+          val staged = AssistantPackManager.stagePickedZip(reactContext, input)
+            ?: return@use errorJson("Could not copy the .zip file.")
+          try {
+            staged.inputStream().use { cached ->
+              AssistantPackManager.importZip(reactContext, cached)
+            }
+          } finally {
+            runCatching { staged.delete() }
+          }
+        } ?: errorJson("Could not open the .zip file.")
+      } catch (t: Throwable) {
+        errorJson(t.message ?: "Could not read the .zip file.")
+      }
+      val ok = runCatching { JSONObject(result).optBoolean("ok", false) }.getOrDefault(false)
+      if (ok) {
+        refreshAssistantBubbleOnMain()
+      }
+      promise.resolve(result)
+    }
+  }
+
+  private fun finishAssistantPngPick(resultCode: Int, data: Intent?) {
+    val promise = pendingAssistantPng ?: return
+    pendingAssistantPng = null
+    val multiple = pendingAssistantPngMultiple
+    pendingAssistantPngMultiple = false
+    if (resultCode != Activity.RESULT_OK || data == null) {
+      promise.resolve("[]")
+      return
+    }
+    val uris = ArrayList<Uri>()
+    val clip = data.clipData
+    if (multiple && clip != null) {
+      for (index in 0 until clip.itemCount) {
+        val itemUri = clip.getItemAt(index).uri
+        if (itemUri != null) {
+          uris.add(itemUri)
+        }
+      }
+    }
+    if (uris.isEmpty()) {
+      data.data?.let { uris.add(it) }
+    }
+    if (uris.isEmpty()) {
+      promise.resolve("[]")
+      return
+    }
+    storageExecutor.execute {
+      val result = JSONArray()
+      for (itemUri in uris) {
+        try {
+          val name = displayNameForUri(itemUri)
+          val described = reactContext.contentResolver.openInputStream(itemUri)?.use { input ->
+            AssistantPackManager.savePickedPng(reactContext, input, name)
+          }
+          if (described != null) {
+            result.put(described)
+          }
+        } catch (_: Throwable) {
+          // Skip one unreadable file; the other picks still work.
+        }
+      }
+      promise.resolve(result.toString())
+    }
+  }
+
+  private fun displayNameForUri(uri: Uri): String {
+    return try {
+      reactContext.contentResolver
+        .query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+        ?.use { cursor ->
+          if (cursor.moveToFirst()) {
+            val index = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+            if (index >= 0) cursor.getString(index) ?: "image.png" else "image.png"
+          } else {
+            "image.png"
+          }
+        } ?: uri.lastPathSegment ?: "image.png"
+    } catch (_: Throwable) {
+      uri.lastPathSegment ?: "image.png"
+    }
   }
 
   @ReactMethod
@@ -962,6 +1281,8 @@ class FloatingAssistantModule(
     private const val REQUEST_PICK_BUBBLE_IMAGE = 4204
     private const val REQUEST_SAVE_PERSONA = 4205
     private const val REQUEST_OPEN_PERSONA = 4206
+    private const val REQUEST_PICK_ASSISTANT_ZIP = 4207
+    private const val REQUEST_PICK_ASSISTANT_PNG = 4208
     private const val MAX_PERSONA_BYTES = 64 * 1024
   }
 }

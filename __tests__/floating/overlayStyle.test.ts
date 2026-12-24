@@ -46,9 +46,18 @@ describe('three overlay styles', () => {
     expect(parseOverlayStyle('[]')).toEqual(DEFAULT_OVERLAY_STYLE);
   });
 
-  test('an unknown mode falls back to the bubble', () => {
-    expect(normalizeOverlayStyle({ mode: 'giant' as never }).mode).toBe('bubble');
+  test('a fresh install starts with the Rem character assistant', () => {
+    expect(DEFAULT_OVERLAY_STYLE.mode).toBe('character');
+    expect(parseOverlayStyle(null).mode).toBe('character');
     expect(normalizeOverlayStyle({ mode: 'character' }).mode).toBe('character');
+    // A saved style from an older build still wins.
+    expect(parseOverlayStyle('{"mode":"bubble"}').mode).toBe('bubble');
+  });
+
+  test('an unknown mode falls back to the default style', () => {
+    expect(normalizeOverlayStyle({ mode: 'giant' as never }).mode).toBe(
+      DEFAULT_OVERLAY_STYLE.mode,
+    );
   });
 
   test('keeps the bubble size and opacity limits', () => {

@@ -418,7 +418,7 @@ export const floatingBridge = {
     getNative()?.setWebSearchMode(mode);
   },
 
-  /** Apply the Pet bubble size (dp) and opacity (0.4 - 1) right away. */
+  /** Apply the assistant bubble size (dp) and opacity (0.4 - 1) right away. */
   setBubbleAppearance(sizeDp: number, opacity: number): void {
     getNative()?.setBubbleAppearance(sizeDp, opacity);
   },

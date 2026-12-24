@@ -71,10 +71,12 @@ import {
   webModeLabel,
   type WebSearchPrefs,
 } from './src/floating/webSearchPrefs';
+import { AssistantStudio } from './src/assistants/AssistantStudio';
 import {
   DEFAULT_PERSONA_STATE,
   allPresets,
   buildPersonaStateBackup,
+  findPreset,
   parsePersonaStateBackup,
   addCustomPreset,
   loadPersonaState,
@@ -678,6 +680,23 @@ function ControlScreen(): React.JSX.Element {
             {banner.body}
           </Text>
         </View>
+
+        <AssistantStudio
+          colors={colors}
+          activeName={
+            findPreset(personaState.activeId, personaState.presets).name
+          }
+          overlayRunning={nativeStatus.overlayRunning}
+          onToggleShow={next => {
+            (next ? handleStart() : handleStop()).catch(() => undefined);
+          }}
+          onStatus={setStatusMessage}
+          onActivated={() => {
+            applyOverlayStyle({ ...overlayStyle, mode: 'character' }).catch(
+              () => undefined,
+            );
+          }}
+        />
 
         <View
           style={[

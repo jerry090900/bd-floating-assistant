@@ -14,14 +14,17 @@ import {
 } from '../../src/personas';
 
 describe('persona presets', () => {
-  test('ships neutral built-in presets', () => {
+  test('ships Rem as the first built-in preset', () => {
     expect(BUILT_IN_PRESETS.map(preset => preset.id)).toEqual([
+      'rem',
       'default',
       'concise',
       'coder',
     ]);
-    expect(BUILT_IN_PRESETS[0].systemPrompt).toContain('BD Assistant');
-    expect(allPresets([])).toHaveLength(3);
+    expect(BUILT_IN_PRESETS[0].name).toBe('Rem');
+    expect(BUILT_IN_PRESETS[0].systemPrompt).toContain('Rem');
+    expect(allPresets([])).toHaveLength(4);
+    expect(DEFAULT_PERSONA_STATE.activeId).toBe('rem');
   });
 
   test('creates, renames and deletes a custom preset', () => {
@@ -40,7 +43,7 @@ describe('persona presets', () => {
 
     state = removeCustomPreset(state, 'custom-42');
     expect(state.presets).toHaveLength(0);
-    expect(state.activeId).toBe('default');
+    expect(state.activeId).toBe('rem');
   });
 
   test('ignores empty input and caps the name', () => {
@@ -79,7 +82,7 @@ describe('persona presets', () => {
     const storage = createMemoryPersonaStorage();
     await storage.write('bd.personas.v1', 'not json');
     const loaded = await loadPersonaState(storage);
-    expect(loaded.activeId).toBe('default');
+    expect(loaded.activeId).toBe('rem');
     expect(loaded.presets).toEqual([]);
   });
 });

@@ -13,11 +13,14 @@ import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
+import android.os.SystemClock
+import android.provider.Settings
 import android.util.TypedValue
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import java.io.File
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.min
@@ -123,8 +126,8 @@ class OverlayBubbleView(context: Context) : View(context) {
         field = next
         contentDescription = describeBubble()
         requestLayout()
-        updateAnimator()
-        invalidate()
+        // Rebuild the sprite renderer or the custom image for the new style.
+        refreshAvatar()
       }
     }
 
@@ -146,6 +149,41 @@ class OverlayBubbleView(context: Context) : View(context) {
   /** Window height: the handle uses its own height setting. */
   val windowHeightPx: Int
     get() = if (overlayMode == MODE_EDGE_HANDLE) dp(edgeHandleHeightDp) else bubbleSizePx
+
+  /**
+   * Folder that holds the active pack (`filesDir/assistants/<id>/`). Set by
+   * the service; the character style draws this pack's 12 sheets.
+   */
+  var assistantPackDir: File? = null
+    set(value) {
+      if (field?.absolutePath != value?.absolutePath) {
+        field = value
+        refreshAvatar()
+      }
+    }
+
+  /** One of the 12 assistant states (`AssistantPackFormat.STATES`). */
+  var assistantState: String = "idle"
+    set(value) {
+      val clean = if (value in AssistantPackFormat.STATES) value else "idle"
+      if (field != clean) {
+        field = clean
+        spriteRenderer?.setState(clean)
+        updateAnimator()
+        invalidate()
+      }
+    }
+
+  /** True when the assistant sits on the right edge, so Rem faces inward. */
+  var mirrored: Boolean = false
+    set(value) {
+      if (field != value) {
+        field = value
+        invalidate()
+      }
+    }
+
+  private var spriteRenderer: AssistantSpriteRenderer? = null
 
   private val frame = RectF()
   private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -229,10 +267,19 @@ class OverlayBubbleView(context: Context) : View(context) {
     val old = avatarDrawable
     avatarDrawable = null
     recycleAvatarDrawable(old)
-    avatarDrawable = FloatingAssistantAvatar.loadCustomBubbleDrawable(
-      context,
-      FloatingAssistantAvatar.CUSTOM_BUBBLE_PX,
-    )
+    spriteRenderer?.release()
+    spriteRenderer = null
+    if (overlayMode == MODE_CHARACTER && assistantPackDir != null) {
+      // Only the active state's sheet is decoded (max 256 px per frame).
+      spriteRenderer = AssistantSpriteRenderer(assistantPackDir).also {
+        it.setState(assistantState)
+      }
+    } else {
+      avatarDrawable = FloatingAssistantAvatar.loadCustomBubbleDrawable(
+        context,
+        FloatingAssistantAvatar.CUSTOM_BUBBLE_PX,
+      )
+    }
     if (isAttachedToWindow && visibility == View.VISIBLE) {
       startAvatarAnimation()
     }
@@ -240,8 +287,9 @@ class OverlayBubbleView(context: Context) : View(context) {
     invalidate()
   }
 
-  /** True when the user picked their own image. */
-  fun hasCustomAvatar(): Boolean = avatarDrawable != null
+  /** True when the user picked their own image or Rem is drawing. */
+  fun hasCustomAvatar(): Boolean =
+    avatarDrawable != null || spriteRenderer?.hasFrames() == true
 
   /** Play the GIF only while the bubble is on screen. */
   fun startAvatarAnimation() {
@@ -261,10 +309,12 @@ class OverlayBubbleView(context: Context) : View(context) {
     runCatching { animated.stop() }
   }
 
-  /** Release the avatar drawable when the overlay stops. */
+  /** Release the avatar drawable and sprite frames when the overlay stops. */
   fun releaseAvatar() {
     stopAnimator()
     stopAvatarAnimation()
+    spriteRenderer?.release()
+    spriteRenderer = null
     val old = avatarDrawable
     avatarDrawable = null
     recycleAvatarDrawable(old)
@@ -292,13 +342,32 @@ class OverlayBubbleView(context: Context) : View(context) {
   // Cheap indicator animation (hardware layer only, no window updates)
   // ---------------------------------------------------------------------------
 
+  /** Android Reduce Motion (`ANIMATOR_DURATION_SCALE == 0`) pauses frames. */
+  private fun animationsAllowed(): Boolean = try {
+    Settings.Global.getFloat(
+      context.contentResolver,
+      Settings.Global.ANIMATOR_DURATION_SCALE,
+      1f,
+    ) != 0f
+  } catch (_: Throwable) {
+    true
+  }
+
   private fun updateAnimator() {
-    val shouldRun = isAttachedToWindow &&
+    val visibleNow = isAttachedToWindow &&
       visibility == View.VISIBLE &&
       windowVisibility == View.VISIBLE &&
-      screenOn &&
-      avatarDrawable == null &&
-      statusState != "idle"
+      screenOn
+    val spriteActive = overlayMode == MODE_CHARACTER && spriteRenderer?.hasFrames() == true
+    val shouldRun = if (spriteActive) {
+      // Sprite frames pause when hidden, screen off or Reduce Motion is on.
+      visibleNow && animationsAllowed()
+    } else {
+      visibleNow &&
+        avatarDrawable == null &&
+        statusState != "idle" &&
+        animationsAllowed()
+    }
     if (shouldRun) {
       startAnimator()
     } else {
@@ -316,7 +385,14 @@ class OverlayBubbleView(context: Context) : View(context) {
       repeatMode = ValueAnimator.RESTART
       addUpdateListener { animation ->
         phase = animation.animatedValue as Float
-        invalidate()
+        val sprite = spriteRenderer
+        if (sprite != null && sprite.hasFrames()) {
+          if (sprite.advance(SystemClock.uptimeMillis())) {
+            invalidate()
+          }
+        } else {
+          invalidate()
+        }
       }
       start()
     }
@@ -396,6 +472,20 @@ class OverlayBubbleView(context: Context) : View(context) {
     if (overlayMode == MODE_EDGE_HANDLE) {
       drawEdgeHandle(canvas, cx, cy)
       return
+    }
+
+    // Rem: full body, fitCenter, mirrored on the right edge.
+    val sprite = spriteRenderer
+    if (overlayMode == MODE_CHARACTER && sprite != null && sprite.hasFrames()) {
+      val inset = dp(2).toFloat()
+      frame.set(inset, inset, width - inset, height - inset)
+      if (sprite.draw(canvas, frame, mirrored)) {
+        if (pressed) {
+          fillPaint.color = Color.argb(48, 0, 0, 0)
+          canvas.drawRoundRect(frame, dp(12).toFloat(), dp(12).toFloat(), fillPaint)
+        }
+        return
+      }
     }
 
     val avatar = avatarDrawable

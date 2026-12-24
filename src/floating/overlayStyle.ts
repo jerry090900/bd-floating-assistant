@@ -59,8 +59,7 @@ export const OVERLAY_STYLE_OPTIONS: readonly OverlayStyleOption[] = [
   {
     mode: 'character',
     label: 'Character assistant',
-    description:
-      'Your own .png or animated .gif sprite, shown uncropped.',
+    description: 'Rem, the animated 12-state assistant, shown full body.',
   },
 ];
 
@@ -76,8 +75,12 @@ export interface OverlayStyleSettings {
   edgeOpacity: number;
 }
 
+/**
+ * Fresh installs start with the Rem character assistant. A saved style from
+ * an older build always wins (see `parseOverlayStyle`).
+ */
 export const DEFAULT_OVERLAY_STYLE: OverlayStyleSettings = {
-  mode: 'bubble',
+  mode: 'character',
   sizeDp: 60,
   opacity: 1,
   edgeHeightDp: EDGE_HANDLE_HEIGHT_DEFAULT_DP,

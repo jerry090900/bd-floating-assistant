@@ -18,11 +18,17 @@ import {
 
 export const CUSTOM_PERSONA_ID = 'custom';
 
+/** Rem is the bundled default persona on a fresh install. */
+export const DEFAULT_PERSONA_ID = 'rem';
+
 export const DEFAULT_PERSONA_STATE: PersonaState = {
-  activeId: 'default',
+  activeId: DEFAULT_PERSONA_ID,
   presets: [],
   customPrompt: '',
 };
+
+/** Built-in persona ids that a saved state may keep. */
+const BUILT_IN_PERSONA_IDS = ['rem', 'default', 'concise', 'coder'];
 
 export function normalizePersonaState(value: unknown): PersonaState {
   if (!value || typeof value !== 'object') {
@@ -36,9 +42,10 @@ export function normalizePersonaState(value: unknown): PersonaState {
       : DEFAULT_PERSONA_STATE.activeId;
   const known = activeId === CUSTOM_PERSONA_ID || presets.some(p => p.id === activeId);
   return {
-    activeId: known || activeId === 'default' || activeId === 'concise' || activeId === 'coder'
-      ? activeId
-      : DEFAULT_PERSONA_STATE.activeId,
+    activeId:
+      known || BUILT_IN_PERSONA_IDS.includes(activeId)
+        ? activeId
+        : DEFAULT_PERSONA_STATE.activeId,
     presets,
     customPrompt: clampPersonaPrompt(record.customPrompt),
   };
@@ -123,7 +130,7 @@ export function removeCustomPreset(state: PersonaState, id: string): PersonaStat
   return normalizePersonaState({
     ...state,
     presets,
-    activeId: state.activeId === id ? 'default' : state.activeId,
+    activeId: state.activeId === id ? DEFAULT_PERSONA_ID : state.activeId,
   });
 }
 

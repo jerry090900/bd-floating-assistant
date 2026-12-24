@@ -5,10 +5,12 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.Editable
 import android.text.InputType
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.TextPaint
+import android.text.TextWatcher
 import android.text.method.LinkMovementMethod
 import android.text.style.ClickableSpan
 import android.util.TypedValue
@@ -60,10 +62,13 @@ class OverlayAssistantCardView(
     fun onModelSelected(id: String, label: String)
     fun onCollapse()
     fun onClose()
+    /** True while the prompt field holds text, so the assistant shows attention. */
+    fun onTypingChanged(typing: Boolean)
   }
 
   private val density = resources.displayMetrics.density
   private var palette: FloatingAssistantPalette = palette
+  private var assistantName: String = TITLE
 
   private val characterView: TextView
   private val characterStateView: TextView
@@ -285,6 +290,13 @@ class OverlayAssistantCardView(
           false
         }
       }
+      addTextChangedListener(object : TextWatcher {
+        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+          callbacks.onTypingChanged(!s.isNullOrEmpty())
+        }
+        override fun afterTextChanged(s: Editable?) {}
+      })
     }
     inputRow.addView(input, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
     sendButton = makeIconButton(
@@ -762,8 +774,18 @@ class OverlayAssistantCardView(
   private fun updateCharacterBadge() {
     characterView.contentDescription =
       "BD Assistant, ${FloatingAssistantAvatar.stateLabel(characterState)}"
-    titleView.text = TITLE
+    titleView.text = assistantName
     characterView.text = BADGE
+  }
+
+  /** Header title: the active assistant name ("Rem" by default). */
+  fun setAssistantName(name: String) {
+    val clean = name.trim()
+    if (clean.isEmpty() || clean == assistantName) {
+      return
+    }
+    assistantName = clean
+    titleView.text = clean
   }
 
   /** Show the confirmation prompt before a sensitive screen action runs. */

@@ -11,6 +11,17 @@ import {
 
 export const BUILT_IN_PRESETS: readonly PersonaPreset[] = [
   {
+    /** The bundled default persona, shown as the card header title. */
+    id: 'rem',
+    name: 'Rem',
+    description:
+      'Warm, polite and concise. The default Rem assistant character.',
+    systemPrompt:
+      'You are Rem, a warm, polite and helpful assistant. Answer in clear, simple English. Keep replies short and useful. Be calm and encouraging. Ask one short question when the request is unclear. Never invent facts; say when you are not sure.',
+    builtIn: true,
+    createdAt: 0,
+  },
+  {
     id: 'default',
     name: 'Default',
     description: 'Balanced, helpful answers with no extra style.',
