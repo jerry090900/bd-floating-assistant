@@ -282,23 +282,29 @@ object AssistantPackManager {
     false
   }
 
-  private fun copyDir(source: File, target: File): Boolean = try {
-    if (!target.exists() && !target.mkdirs()) {
-      return false
-    }
-    source.listFiles()?.forEach { file ->
-      val next = File(target, file.name)
-      if (file.isDirectory) {
-        if (!copyDir(file, next)) {
-          return false
+  private fun copyDir(source: File, target: File): Boolean {
+    return try {
+      if (!target.exists() && !target.mkdirs()) {
+        false
+      } else {
+        var ok = true
+        for (file in source.listFiles() ?: emptyArray()) {
+          val next = File(target, file.name)
+          if (file.isDirectory) {
+            if (!copyDir(file, next)) {
+              ok = false
+              break
+            }
+          } else if (!copyFile(file, next)) {
+            ok = false
+            break
+          }
         }
-      } else if (!copyFile(file, next)) {
-        return false
+        ok
       }
+    } catch (_: Throwable) {
+      false
     }
-    true
-  } catch (_: Throwable) {
-    false
   }
 
   // -------------------------------------------------------------------------
