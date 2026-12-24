@@ -1,0 +1,143 @@
+{
+  "fps": 6,
+  "frame_width": 256,
+  "frame_height": 256,
+  "total_frames": 138,
+  "frame_counts": {
+    "idle_sheet.png": 10,
+    "wave_sheet.png": 10,
+    "attention_sheet.png": 10,
+    "thinking_sheet.png": 10,
+    "working_sheet.png": 10,
+    "notification_sheet.png": 10,
+    "tapLeft_sheet.png": 9,
+    "tapRight_sheet.png": 9,
+    "error_sheet.png": 10,
+    "dance_sheet.png": 20,
+    "special_sheet.png": 10,
+    "sleep_sheet.png": 20
+  },
+  "sheets": {
+    "idle_sheet.png": {
+      "animation": "idle",
+      "frames": 10,
+      "columns": 10,
+      "video": "1.mp4",
+      "duration_detected": 15.019,
+      "segment_start": 0.0,
+      "segment_end": 5.0063,
+      "duration_seconds": 1.6667
+    },
+    "wave_sheet.png": {
+      "animation": "wave",
+      "frames": 10,
+      "columns": 10,
+      "video": "1.mp4",
+      "duration_detected": 15.019,
+      "segment_start": 5.0063,
+      "segment_end": 10.0127,
+      "duration_seconds": 1.6667
+    },
+    "attention_sheet.png": {
+      "animation": "attention",
+      "frames": 10,
+      "columns": 10,
+      "video": "1.mp4",
+      "duration_detected": 15.019,
+      "segment_start": 10.0127,
+      "segment_end": 14.969,
+      "duration_seconds": 1.6667
+    },
+    "thinking_sheet.png": {
+      "animation": "thinking",
+      "frames": 10,
+      "columns": 10,
+      "video": "2.mp4",
+      "duration_detected": 15.04,
+      "segment_start": 0.0,
+      "segment_end": 5.0133,
+      "duration_seconds": 1.6667
+    },
+    "working_sheet.png": {
+      "animation": "working",
+      "frames": 10,
+      "columns": 10,
+      "video": "2.mp4",
+      "duration_detected": 15.04,
+      "segment_start": 5.0133,
+      "segment_end": 10.0267,
+      "duration_seconds": 1.6667
+    },
+    "notification_sheet.png": {
+      "animation": "notification",
+      "frames": 10,
+      "columns": 10,
+      "video": "2.mp4",
+      "duration_detected": 15.04,
+      "segment_start": 10.0267,
+      "segment_end": 14.99,
+      "duration_seconds": 1.6667
+    },
+    "tapLeft_sheet.png": {
+      "animation": "tapLeft",
+      "frames": 9,
+      "columns": 9,
+      "video": "3.mp4",
+      "duration_detected": 10.026667,
+      "segment_start": 0.0,
+      "segment_end": 3.3422,
+      "duration_seconds": 1.5
+    },
+    "tapRight_sheet.png": {
+      "animation": "tapRight",
+      "frames": 9,
+      "columns": 9,
+      "video": "3.mp4",
+      "duration_detected": 10.026667,
+      "segment_start": 0.0,
+      "segment_end": 3.3422,
+      "duration_seconds": 1.5,
+      "mirrored_from": "tapLeft_sheet.png"
+    },
+    "error_sheet.png": {
+      "animation": "error",
+      "frames": 10,
+      "columns": 10,
+      "video": "3.mp4",
+      "duration_detected": 10.026667,
+      "segment_start": 6.6844,
+      "segment_end": 9.9767,
+      "duration_seconds": 1.6667
+    },
+    "dance_sheet.png": {
+      "animation": "dance",
+      "frames": 20,
+      "columns": 20,
+      "video": "4.mp4",
+      "duration_detected": 15.019,
+      "segment_start": 0.0,
+      "segment_end": 10.0127,
+      "duration_seconds": 3.3333
+    },
+    "special_sheet.png": {
+      "animation": "special",
+      "frames": 10,
+      "columns": 10,
+      "video": "4.mp4",
+      "duration_detected": 15.019,
+      "segment_start": 10.0127,
+      "segment_end": 14.969,
+      "duration_seconds": 1.6667
+    },
+    "sleep_sheet.png": {
+      "animation": "sleep",
+      "frames": 20,
+      "columns": 20,
+      "video": "5.mp4",
+      "duration_detected": 9.003,
+      "segment_start": 0.0,
+      "segment_end": 6.002,
+      "duration_seconds": 3.3333
+    }
+  }
+}
