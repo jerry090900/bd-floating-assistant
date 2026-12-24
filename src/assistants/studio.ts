@@ -31,6 +31,22 @@ export interface StudioPng {
   bytes: number;
 }
 
+/** Which Studio panel is open. Home is always the first screen. */
+export type StudioPanel = 'home' | 'creator';
+
+/** The main Studio screen: hero card, My Assistants and + Add Assistant. */
+export const STUDIO_INITIAL_PANEL: StudioPanel = 'home';
+
+/**
+ * Panel after one action. The 12-slot PNG grid stays hidden until the user
+ * opens `+ Add Assistant -> Create From PNGs`.
+ */
+export function studioPanelAfterAction(
+  action: 'import-zip' | 'create-pngs' | 'close',
+): StudioPanel {
+  return action === 'create-pngs' ? 'creator' : 'home';
+}
+
 export type StudioStateSource =
   | {
       kind: 'sheet';

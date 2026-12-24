@@ -1,0 +1,135 @@
+{
+  "schema": "bd-assistant-pack/v1",
+  "id": "bd-mini",
+  "name": "BD Mini",
+  "version": "1.0",
+  "fps": 6,
+  "frameWidth": 128,
+  "frameHeight": 128,
+  "columns": 4,
+  "rows": 1,
+  "fallback": "idle",
+  "source": "BD Floating Assistant built-in pack",
+  "states": {
+    "idle": {
+      "file": "idle_sheet.png",
+      "animation": "idle",
+      "frames": 4,
+      "columns": 4,
+      "rows": 1,
+      "frameWidth": 128,
+      "frameHeight": 128,
+      "fps": 6
+    },
+    "thinking": {
+      "file": "thinking_sheet.png",
+      "animation": "thinking",
+      "frames": 4,
+      "columns": 4,
+      "rows": 1,
+      "frameWidth": 128,
+      "frameHeight": 128,
+      "fps": 6
+    },
+    "working": {
+      "file": "working_sheet.png",
+      "animation": "working",
+      "frames": 4,
+      "columns": 4,
+      "rows": 1,
+      "frameWidth": 128,
+      "frameHeight": 128,
+      "fps": 6
+    },
+    "attention": {
+      "file": "attention_sheet.png",
+      "animation": "attention",
+      "frames": 4,
+      "columns": 4,
+      "rows": 1,
+      "frameWidth": 128,
+      "frameHeight": 128,
+      "fps": 6
+    },
+    "notification": {
+      "file": "notification_sheet.png",
+      "animation": "notification",
+      "frames": 4,
+      "columns": 4,
+      "rows": 1,
+      "frameWidth": 128,
+      "frameHeight": 128,
+      "fps": 6
+    },
+    "dance": {
+      "file": "dance_sheet.png",
+      "animation": "dance",
+      "frames": 4,
+      "columns": 4,
+      "rows": 1,
+      "frameWidth": 128,
+      "frameHeight": 128,
+      "fps": 6
+    },
+    "wave": {
+      "file": "wave_sheet.png",
+      "animation": "wave",
+      "frames": 4,
+      "columns": 4,
+      "rows": 1,
+      "frameWidth": 128,
+      "frameHeight": 128,
+      "fps": 6
+    },
+    "special": {
+      "file": "special_sheet.png",
+      "animation": "special",
+      "frames": 4,
+      "columns": 4,
+      "rows": 1,
+      "frameWidth": 128,
+      "frameHeight": 128,
+      "fps": 6
+    },
+    "tapLeft": {
+      "file": "tapLeft_sheet.png",
+      "animation": "tapLeft",
+      "frames": 4,
+      "columns": 4,
+      "rows": 1,
+      "frameWidth": 128,
+      "frameHeight": 128,
+      "fps": 6
+    },
+    "tapRight": {
+      "file": "tapRight_sheet.png",
+      "animation": "tapRight",
+      "frames": 4,
+      "columns": 4,
+      "rows": 1,
+      "frameWidth": 128,
+      "frameHeight": 128,
+      "fps": 6
+    },
+    "sleep": {
+      "file": "sleep_sheet.png",
+      "animation": "sleep",
+      "frames": 4,
+      "columns": 4,
+      "rows": 1,
+      "frameWidth": 128,
+      "frameHeight": 128,
+      "fps": 6
+    },
+    "error": {
+      "file": "error_sheet.png",
+      "animation": "error",
+      "frames": 4,
+      "columns": 4,
+      "rows": 1,
+      "frameWidth": 128,
+      "frameHeight": 128,
+      "fps": 6
+    }
+  }
+}

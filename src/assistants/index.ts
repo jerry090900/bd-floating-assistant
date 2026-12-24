@@ -5,8 +5,15 @@
  * `src/web/`, so BD-ai can copy it as a whole.
  */
 
-export {DEFAULT_ASSISTANT, DEFAULT_ASSISTANT_HEADER} from './defaults';
-export type {DefaultAssistant} from './defaults';
+export {
+  BUILT_IN_ASSISTANTS,
+  DEFAULT_ASSISTANT,
+  DEFAULT_ASSISTANT_HEADER,
+  OPTIONAL_ASSISTANT_ID,
+  isBuiltInAssistant,
+  optionalBuiltInAssistants,
+} from './defaults';
+export type {BuiltInAssistant, DefaultAssistant} from './defaults';
 export {assistantPackManager} from './manager';
 export type {AssistantActiveState} from './manager';
 export {
@@ -22,8 +29,10 @@ export type {
   AssistantStateMachine,
 } from './stateMachine';
 export {
+  STUDIO_INITIAL_PANEL,
   describeStateSource,
   previewStudioManifest,
+  studioPanelAfterAction,
 } from './studio';
 export type {
   AssistantLibraryEntry,
@@ -33,6 +42,7 @@ export type {
   AssistantPackImportResult,
   AssistantStudioDraft,
   AssistantZipExportResult,
+  StudioPanel,
   StudioPng,
   StudioPreview,
   StudioStateSource,

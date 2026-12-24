@@ -78,19 +78,17 @@ class OverlayAssistantCardView(
   private val scrollView: ScrollView
   private val replyView: TextView
   private val input: EditText
-  private val sendButton: OverlayIconButton
-  private val playPauseButton: OverlayIconButton
+  private val sendButton: TextView
+  private val playPauseButton: TextView
   private val timerView: TextView
   private val progressBar: ProgressBar
-  private val openAppButton: OverlayIconButton
-  private val micButton: OverlayIconButton
-  private val webSearchButton: OverlayIconButton
+  private val openAppButton: TextView
+  private val micButton: TextView
+  private val webSearchButton: TextView
   private val modelHeaderView: TextView
-  private val modelListContainer: LinearLayout
-  private val modelRowButtons = ArrayList<TextView>()
   private val confirmRow: LinearLayout
   private val confirmText: TextView
-  private val chipButtons = ArrayList<OverlayIconButton>()
+  private val chipButtons = ArrayList<TextView>()
   /**
    * Playback row, chips and progress bar. Always VISIBLE: the keyboard may
    * only resize the reply ScrollView, so these controls never blink.
@@ -162,20 +160,22 @@ class OverlayAssistantCardView(
 
     // The active model name sits in the header and opens the model list.
     modelHeaderView = TextView(context).apply {
-      text = "Model"
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+      text = MODEL_HEADER_FALLBACK
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
       setTypeface(typeface, Typeface.BOLD)
       setTextColor(palette.primary)
       maxLines = 1
       isClickable = true
       isFocusable = true
-      setPadding(0, dp(2), 0, dp(2))
+      setPadding(dp(8), dp(6), dp(8), dp(6))
       contentDescription = "Active model. Tap to see every model."
       setOnClickListener { callbacks.onShowModels() }
     }
     infoColumn.addView(
       modelHeaderView,
-      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
+      LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+        topMargin = dp(4)
+      },
     )
 
     characterCaptionView = TextView(context).apply {
@@ -234,17 +234,6 @@ class OverlayAssistantCardView(
     )
     addView(confirmRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
-    // Model list, filled from the host when the header model name is tapped.
-    modelListContainer = LinearLayout(context).apply {
-      orientation = VERTICAL
-      visibility = View.GONE
-      setPadding(0, dp(6), 0, dp(6))
-    }
-    addView(
-      modelListContainer,
-      LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
-    )
-
     // Scrollable reply area with a fixed max height so the card stays compact.
     scrollView = ScrollView(context).apply {
       isFillViewport = false
@@ -299,13 +288,13 @@ class OverlayAssistantCardView(
       })
     }
     inputRow.addView(input, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-    sendButton = makeIconButton(
-      OverlayIconButton.ICON_SEND,
-      "Send prompt",
-    ) { onSendOrStop() }
+    sendButton = makePill("Send", "Send prompt") { onSendOrStop() }
+    stylePill(sendButton, palette.primary)
     inputRow.addView(
       sendButton,
-      LayoutParams(dp(44), dp(44)).apply { marginStart = dp(8) },
+      LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+        marginStart = dp(8)
+      },
     )
     addView(
       inputRow,
@@ -324,11 +313,12 @@ class OverlayAssistantCardView(
       orientation = HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
     }
-    playPauseButton = makeIconButton(
-      OverlayIconButton.ICON_PLAY,
-      "Play the last reply",
-    ) { callbacks.onPlayPause() }
-    playbackRow.addView(playPauseButton, LayoutParams(dp(40), dp(40)))
+    playPauseButton = makePill("Play", "Play the last reply") { callbacks.onPlayPause() }
+    stylePill(playPauseButton)
+    playbackRow.addView(
+      playPauseButton,
+      LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT),
+    )
 
     timerView = TextView(context).apply {
       text = "0:00 / 0:00"
@@ -345,11 +335,12 @@ class OverlayAssistantCardView(
       },
     )
     playbackRow.addView(View(context), LayoutParams(0, 1, 1f))
-    openAppButton = makeIconButton(
-      OverlayIconButton.ICON_OPEN,
-      "Open the app",
-    ) { callbacks.onOpenApp() }
-    playbackRow.addView(openAppButton, LayoutParams(dp(40), dp(40)))
+    openAppButton = makePill("App", "Open the app") { callbacks.onOpenApp() }
+    stylePill(openAppButton)
+    playbackRow.addView(
+      openAppButton,
+      LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT),
+    )
     bottomActionBar.addView(
       playbackRow,
       LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
@@ -366,46 +357,46 @@ class OverlayAssistantCardView(
       orientation = HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
     }
-    fun addChip(button: OverlayIconButton) {
-      chipButtons.add(button)
+    fun addChip(pill: TextView) {
+      chipButtons.add(pill)
       chipRow.addView(
-        button,
-        LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(6) },
+        pill,
+        LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+          marginEnd = dp(6)
+        },
       )
     }
-    addChip(makeIconButton(OverlayIconButton.ICON_SUMMARIZE, "Summarize what is on screen") {
-      callbacks.onScreenQuickAction("summarize")
-    })
-    addChip(makeIconButton(OverlayIconButton.ICON_REPLY, "Draft a reply to what is on screen") {
-      callbacks.onScreenQuickAction("reply")
-    })
-    addChip(makeIconButton(OverlayIconButton.ICON_TRANSLATE, "Translate the screen text to English") {
-      callbacks.onScreenQuickAction("translate")
-    })
-    addChip(makeIconButton(OverlayIconButton.ICON_EXPLAIN, "Explain what is on screen") {
-      callbacks.onScreenQuickAction("explain")
-    })
-    addChip(makeIconButton(OverlayIconButton.ICON_READ, "Read the current screen as text") {
+    addChip(makePill("Read screen", "Read the current screen as text") {
       callbacks.onReadScreen()
-    })
-    addChip(makeIconButton(OverlayIconButton.ICON_COPY, "Copy reply") { callbacks.onCopyReply() })
-    addChip(makeIconButton(OverlayIconButton.ICON_SHARE, "Share reply") { callbacks.onShareReply() })
-    addChip(makeIconButton(OverlayIconButton.ICON_PASTE, "Use clipboard as question") {
-      callbacks.onPasteClipboard()
-    })
-    webSearchButton = makeIconButton(
-      OverlayIconButton.ICON_WEB,
+    }.also { stylePill(it) })
+    addChip(makePill("Summarize", "Summarize what is on screen") {
+      callbacks.onScreenQuickAction("summarize")
+    }.also { stylePill(it) })
+    addChip(makePill("Reply", "Draft a reply to what is on screen") {
+      callbacks.onScreenQuickAction("reply")
+    }.also { stylePill(it) })
+    addChip(makePill("Translate", "Translate the screen text to English") {
+      callbacks.onScreenQuickAction("translate")
+    }.also { stylePill(it) })
+    addChip(makePill("Explain", "Explain what is on screen") {
+      callbacks.onScreenQuickAction("explain")
+    }.also { stylePill(it) })
+    webSearchButton = makePill(
+      "Web: Auto",
       "Web search is Auto. Tap to switch Off, Auto or On.",
     ) { callbacks.onToggleWebSearch() }
-    addChip(webSearchButton)
-    addChip(makeIconButton(OverlayIconButton.ICON_NEW, "New chat") { callbacks.onNewChat() })
-    micButton = makeIconButton(OverlayIconButton.ICON_MIC, "Voice input") {
-      callbacks.onVoiceToggle()
-    }
-    addChip(micButton)
-    addChip(makeIconButton(OverlayIconButton.ICON_PIN, "Pin this reply as a note") {
+    addChip(webSearchButton.also { stylePill(it) })
+    addChip(makePill("Copy", "Copy reply") { callbacks.onCopyReply() }.also { stylePill(it) })
+    addChip(makePill("Share", "Share reply") { callbacks.onShareReply() }.also { stylePill(it) })
+    addChip(makePill("Paste", "Use clipboard as question") {
+      callbacks.onPasteClipboard()
+    }.also { stylePill(it) })
+    addChip(makePill("Pin", "Pin this reply as a note") {
       callbacks.onRememberLast()
-    })
+    }.also { stylePill(it) })
+    addChip(makePill("New", "New chat") { callbacks.onNewChat() }.also { stylePill(it) })
+    micButton = makePill("Mic", "Voice input") { callbacks.onVoiceToggle() }
+    addChip(micButton.also { stylePill(it) })
     chipScroll.addView(
       chipRow,
       FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT),
@@ -450,18 +441,45 @@ class OverlayAssistantCardView(
       }
     }
 
-  private fun makeIconButton(
-    iconName: String,
+  /**
+   * A small text pill. Plain words read better than the old geometric icons,
+   * and they never clip: the label decides the width.
+   */
+  private fun makePill(
+    label: String,
     description: String,
     onClick: () -> Unit,
-  ): OverlayIconButton =
-    OverlayIconButton(context).apply {
-      setIcon(iconName, description)
-      fillColor = palette.surfaceLight
-      strokeColor = palette.border
-      iconColor = palette.text
+  ): TextView =
+    TextView(context).apply {
+      text = label
+      gravity = Gravity.CENTER
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+      setTypeface(typeface, Typeface.BOLD)
+      setTextColor(palette.text)
+      isAllCaps = false
+      maxLines = 1
+      minHeight = dp(36)
+      minWidth = dp(44)
+      setPadding(dp(12), dp(7), dp(12), dp(7))
+      isClickable = true
+      isFocusable = true
+      contentDescription = description
       setOnClickListener { onClick() }
     }
+
+  /** Neutral pill, or a filled one when [accent] is a real color. */
+  private fun stylePill(view: TextView, accent: Int = 0) {
+    val filled = accent != 0
+    view.setTextColor(if (filled) palette.onPrimary else palette.text)
+    view.setBackground(
+      rounded(
+        dp(18),
+        if (filled) accent else palette.surfaceLight,
+        if (filled) accent else palette.border,
+        1,
+      ),
+    )
+  }
 
   private fun makeTextButton(label: String, isPrimary: Boolean, onClick: () -> Unit): TextView =
     TextView(context).apply {
@@ -498,15 +516,13 @@ class OverlayAssistantCardView(
 
   private fun styleSendButton() {
     if (generating) {
-      sendButton.setIcon(OverlayIconButton.ICON_STOP, "Stop generating")
-      sendButton.fillColor = palette.error
-      sendButton.strokeColor = palette.error
-      sendButton.iconColor = palette.onPrimary
+      sendButton.text = "Stop"
+      sendButton.contentDescription = "Stop generating"
+      stylePill(sendButton, palette.error)
     } else {
-      sendButton.setIcon(OverlayIconButton.ICON_SEND, "Send prompt")
-      sendButton.fillColor = palette.primary
-      sendButton.strokeColor = palette.primary
-      sendButton.iconColor = palette.onPrimary
+      sendButton.text = "Send"
+      sendButton.contentDescription = "Send prompt"
+      stylePill(sendButton, palette.primary)
     }
   }
 
@@ -530,24 +546,12 @@ class OverlayAssistantCardView(
     progressBar.progressBackgroundTintList = ColorStateList.valueOf(palette.borderLight)
 
     styleSendButton()
-    val secondaryButtons = listOf(playPauseButton, openAppButton)
-    secondaryButtons.forEach { button ->
-      button.fillColor = palette.surfaceLight
-      button.strokeColor = palette.border
-      button.iconColor = palette.text
-    }
-    chipButtons.forEach { chip ->
-      chip.fillColor = palette.surfaceLight
-      chip.strokeColor = palette.border
-      chip.iconColor = palette.text
-    }
-    micButton.iconColor = if (listening) palette.error else palette.text
+    stylePill(playPauseButton)
+    stylePill(openAppButton)
+    chipButtons.forEach { chip -> stylePill(chip) }
     modelHeaderView.setTextColor(palette.primary)
-    modelListContainer.setBackground(rounded(dp(12), palette.surfaceLight, palette.border, 1))
-    modelRowButtons.forEach { row ->
-      row.setTextColor(palette.text)
-      row.setBackground(rounded(dp(10), palette.surface, palette.borderLight, 1))
-    }
+    modelHeaderView.setBackground(rounded(dp(14), palette.surfaceLight, palette.border, 1))
+    setListening(listening)
     setWebSearchMode(webSearchMode)
     if (rawReplyText.isNotEmpty()) {
       renderReplyText(rawReplyText)
@@ -660,14 +664,9 @@ class OverlayAssistantCardView(
 
   fun setListening(value: Boolean) {
     listening = value
-    micButton.setIcon(
-      if (value) OverlayIconButton.ICON_STOP else OverlayIconButton.ICON_MIC,
-      if (value) "Stop voice input" else "Voice input",
-    )
-    micButton.highlighted = value
-    micButton.fillColor = if (value) palette.error else palette.surfaceLight
-    micButton.strokeColor = if (value) palette.error else palette.border
-    micButton.iconColor = if (value) palette.onPrimary else palette.text
+    micButton.text = if (value) "Stop voice" else "Mic"
+    micButton.contentDescription = if (value) "Stop voice input" else "Voice input"
+    stylePill(micButton, if (value) palette.error else 0)
   }
 
   /** Show the web search mode on the chip: `Web: Off` / `Auto` / `On`. */
@@ -683,66 +682,28 @@ class OverlayAssistantCardView(
       else -> "Auto"
     }
     webSearchMode = clean
-    webSearchButton.setIcon(
-      if (clean == "off") OverlayIconButton.ICON_OFF else OverlayIconButton.ICON_WEB,
-      "Web search is $label. Tap to switch Off, Auto or On.",
-    )
-    val highlighted = clean != "off"
-    webSearchButton.highlighted = clean == "on"
-    webSearchButton.fillColor = if (highlighted) palette.primary else palette.surfaceLight
-    webSearchButton.strokeColor = if (highlighted) palette.primary else palette.border
-    webSearchButton.iconColor = if (highlighted) palette.onPrimary else palette.text
+    webSearchButton.text = "Web: $label"
+    webSearchButton.contentDescription =
+      "Web search is $label. Tap to switch Off, Auto or On."
+    stylePill(webSearchButton, if (clean == "off") 0 else palette.primary)
   }
 
+  /**
+   * Header label: `<Active Model Name> ↓`, like a desktop picker. The service
+   * opens its own small dropdown window under this label.
+   */
   fun setModelLabel(label: String) {
     val clean = label.trim().ifEmpty { "Model" }
-    modelHeaderView.text = if (clean.length > 34) "${clean.take(32)}…" else clean
+    val shown = if (clean.length > 26) "${clean.take(24)}…" else clean
+    modelHeaderView.text = "$shown ↓"
     modelHeaderView.contentDescription = "Current model $clean. Tap to see every model."
   }
 
-  /** Replace the model list with the host's remote and local models. */
-  fun showModelList(models: List<Pair<String, String>>) {
-    modelListContainer.removeAllViews()
-    modelRowButtons.clear()
-    val title = TextView(context).apply {
-      text = if (models.isEmpty()) "No models saved yet" else "All models"
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-      setTypeface(typeface, Typeface.BOLD)
-      setTextColor(palette.textSecondary)
-      setPadding(dp(10), dp(6), dp(10), dp(4))
-    }
-    modelListContainer.addView(title, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-    models.forEach { (id, label) ->
-      val row = TextView(context).apply {
-        text = label
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-        setTextColor(palette.text)
-        maxLines = 1
-        setPadding(dp(10), dp(9), dp(10), dp(9))
-        isClickable = true
-        isFocusable = true
-        minHeight = dp(40)
-        contentDescription = "Use model $label"
-        setOnClickListener {
-          hideModelList()
-          callbacks.onModelSelected(id, label)
-        }
-      }
-      modelRowButtons.add(row)
-      modelListContainer.addView(
-        row,
-        LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-          topMargin = dp(4)
-        },
-      )
-    }
-    modelListContainer.visibility = View.VISIBLE
-  }
-
-  fun hideModelList() {
-    modelListContainer.visibility = View.GONE
-    modelListContainer.removeAllViews()
-    modelRowButtons.clear()
+  /** Screen y of the model label bottom, to place the dropdown window. */
+  fun modelHeaderAnchorY(): Int {
+    val location = IntArray(2)
+    modelHeaderView.getLocationOnScreen(location)
+    return location[1] + modelHeaderView.height
   }
 
   /** Show the status label: Ready, Reading screen…, Thinking… or Speaking…. */
@@ -823,10 +784,9 @@ class OverlayAssistantCardView(
       formatTime(safeElapsed),
       formatTime(safeDuration),
     )
-    playPauseButton.setIcon(
-      if (playing) OverlayIconButton.ICON_PAUSE else OverlayIconButton.ICON_PLAY,
-      if (playing) "Pause the reply" else "Play the last reply",
-    )
+    playPauseButton.text = if (playing) "Pause" else "Play"
+    playPauseButton.contentDescription =
+      if (playing) "Pause the reply" else "Play the last reply"
     val fraction = if (safeDuration > 0.0) (safeElapsed / safeDuration).coerceIn(0.0, 1.0) else 0.0
     progressBar.progress = (fraction * PROGRESS_MAX).toInt().coerceIn(0, PROGRESS_MAX)
   }
@@ -857,6 +817,7 @@ class OverlayAssistantCardView(
     private const val PROGRESS_MAX = 1000
     private const val TITLE = "BD Assistant"
     private const val BADGE = "BD"
+    const val MODEL_HEADER_FALLBACK = "Model ↓"
     const val EMPTY_TEXT = "Ask BD Assistant anything. Tap Mic to talk, or type below."
     private val URL_REGEX = Regex("(?i)\\b(?:https?://|www\\.)[^\\s<>\"']+")
   }

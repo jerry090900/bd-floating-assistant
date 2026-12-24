@@ -22,6 +22,7 @@ export {
 } from './personaStore';
 export {
   BUILT_IN_PRESETS,
+  REM_SYSTEM_PROMPT,
   allPresets,
   clampPersonaName,
   clampPersonaPrompt,

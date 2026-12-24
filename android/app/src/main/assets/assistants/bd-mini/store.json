@@ -1,0 +1,12 @@
+{
+  "schema": "bd-assistant-store/v1",
+  "id": "bd-mini",
+  "name": "BD Mini",
+  "version": "1.0",
+  "bonding": {
+    "taps": 0,
+    "answers": 0,
+    "streak": 0,
+    "lastActiveDay": ""
+  }
+}

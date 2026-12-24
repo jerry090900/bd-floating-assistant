@@ -63,7 +63,8 @@ class FloatingAssistantService :
   Service(),
   OverlayBubbleView.Listener,
   OverlayAssistantCardView.Callbacks,
-  OverlayQuickMenuView.Callbacks {
+  OverlayQuickMenuView.Callbacks,
+  OverlayModelMenuView.Callbacks {
 
   companion object {
     const val ACTION_START = "com.bdfloating.floating.action.START"
@@ -163,6 +164,10 @@ class FloatingAssistantService :
   private var petPillParams: WindowManager.LayoutParams? = null
   private var quickMenuView: OverlayQuickMenuView? = null
   private var quickMenuShown = false
+  /** Desktop-style model dropdown: its own window under the card header. */
+  private var modelMenuView: OverlayModelMenuView? = null
+  /** Last overlay style applied, so a repeated config sync does nothing. */
+  private var lastAppliedOverlayStyle = ""
   private var captionView: OverlayCaptionView? = null
   private var captionParams: WindowManager.LayoutParams? = null
   private var bubbleHidden = false
@@ -606,9 +611,50 @@ class FloatingAssistantService :
     return if (id > 0) resources.getDimensionPixelSize(id) else 0
   }
 
+  /**
+   * Last window geometry per view. A repeated layout pass with the same
+   * position, size and flags is skipped, so animation ticks, status updates
+   * and config syncs cannot re-layout the window under the keyboard.
+   */
+  private data class WindowGeometry(
+    val x: Int,
+    val y: Int,
+    val width: Int,
+    val height: Int,
+    val flags: Int,
+    val softInputMode: Int,
+    val alpha: Float,
+  )
+
+  private val appliedGeometry = java.util.WeakHashMap<View, WindowGeometry>()
+
+  private fun geometryOf(params: WindowManager.LayoutParams): WindowGeometry =
+    WindowGeometry(
+      params.x,
+      params.y,
+      params.width,
+      params.height,
+      params.flags,
+      params.softInputMode,
+      params.alpha,
+    )
+
+  /** Drop the cache after a view is added or removed. */
+  private fun forgetGeometry(view: View?) {
+    if (view != null) {
+      appliedGeometry.remove(view)
+    }
+  }
+
   private fun updateViewLayoutSafely(view: View, params: WindowManager.LayoutParams) {
+    val geometry = geometryOf(params)
+    if (appliedGeometry[view] == geometry) {
+      // Nothing changed: an extra updateViewLayout makes Gboard blink.
+      return
+    }
     try {
       windowManager.updateViewLayout(view, params)
+      appliedGeometry[view] = geometry
     } catch (_: Throwable) {
       // View was already removed (for example during shutdown).
     }
@@ -655,6 +701,7 @@ class FloatingAssistantService :
     }
     return try {
       windowManager.addView(bubble, params)
+      forgetGeometry(bubble)
       bubbleView = bubble
       bubbleParams = params
       updateBubbleMirror(bubble, params, bounds)
@@ -686,7 +733,10 @@ class FloatingAssistantService :
       .getInt(KEY_BUBBLE_SIZE, OverlayBubbleView.DEFAULT_SIZE_DP)
       .coerceIn(OverlayBubbleView.MIN_SIZE_DP, OverlayBubbleView.MAX_SIZE_DP)
     bubbleOpacity = prefs.getFloat(KEY_BUBBLE_OPACITY, 1f).coerceIn(0.4f, 1f)
-    overlayMode = normalizeOverlayMode(prefs.getString(KEY_OVERLAY_MODE, null))
+    // Fresh installs show Rem in the character style. A saved choice wins.
+    overlayMode = normalizeOverlayMode(
+      prefs.getString(KEY_OVERLAY_MODE, OverlayBubbleView.MODE_CHARACTER),
+    )
     edgeHeightDp = prefs
       .getInt(KEY_EDGE_HEIGHT, OverlayBubbleView.EDGE_HANDLE_HEIGHT_DP)
       .coerceIn(
@@ -742,6 +792,12 @@ class FloatingAssistantService :
     edgeAlpha: Float,
   ) {
     mainHandler.post {
+      val styleKey = styleKeyOf(mode, sizeDp, opacity, edgeHeight, edgeAlpha)
+      if (styleKey == lastAppliedOverlayStyle && bubbleView != null) {
+        // Same style from a React Native config sync: keep the window as is.
+        return@post
+      }
+      lastAppliedOverlayStyle = styleKey
       overlayMode = normalizeOverlayMode(mode)
       bubbleSizeDp = sizeDp.coerceIn(
         OverlayBubbleView.MIN_SIZE_DP,
@@ -766,6 +822,20 @@ class FloatingAssistantService :
       applyOverlayWindow()
     }
   }
+
+  private fun styleKeyOf(
+    mode: String?,
+    sizeDp: Int,
+    opacity: Float,
+    edgeHeight: Int,
+    edgeAlpha: Float,
+  ): String = listOf(
+    normalizeOverlayMode(mode),
+    sizeDp,
+    opacity,
+    edgeHeight,
+    edgeAlpha,
+  ).joinToString("|")
 
   /** Resize the overlay window to the current style, then snap it. */
   private fun applyOverlayWindow() {
@@ -1393,6 +1463,7 @@ class FloatingAssistantService :
       return
     }
     hideQuickMenu()
+    hideModelMenu()
     hideCardWindow()
     hidePetPill(fade = false)
     hideCaption()
@@ -1402,6 +1473,7 @@ class FloatingAssistantService :
       bubble.listener = null
       // Stop the GIF before the window goes away, to save RAM.
       bubble.stopAvatarAnimation()
+      forgetGeometry(bubble)
       runCatching { windowManager.removeView(bubble) }
     }
     bubbleView = null
@@ -1534,7 +1606,7 @@ class FloatingAssistantService :
     view.setGenerating(isGenerating)
     view.setListening(voiceListening)
     view.setCharacterState(characterState)
-    view.hideModelList()
+    hideModelMenu()
     view.clearConfirmation()
     view.setStatus("", false)
     view.setReplyText(buildTranscriptText())
@@ -1571,10 +1643,12 @@ class FloatingAssistantService :
   }
 
   private fun hideCardWindow() {
+    hideModelMenu()
     val view = cardView
     if (view != null) {
       view.clearInputFocus()
       view.animate().cancel()
+      forgetGeometry(view)
       runCatching { windowManager.removeView(view) }
     }
     cardShown = false
@@ -1596,6 +1670,7 @@ class FloatingAssistantService :
       return
     }
     hideQuickMenu()
+    hideModelMenu()
     snapAnimator?.cancel()
     snapAnimator = null
     snapBubble(animate = false)
@@ -1995,23 +2070,75 @@ class FloatingAssistantService :
       if (!cardShown) {
         showCard()
       }
-      cardView?.showModelList(rows)
-      cardView?.setStatus(
-        if (rows.isEmpty()) "No models saved yet." else "Tap a model to switch.",
-        rows.isEmpty(),
-      )
+      cardView?.setStatus("", false)
+      showModelMenu(rows)
     }
   }
 
   override fun onModelSelected(id: String, label: String) {
     modelRequestId = ""
     mainHandler.removeCallbacks(modelFallbackRunnable)
+    hideModelMenu()
     setModelLabel(label)
     emitEvent(
       FloatingAssistantEvents.PICK_MODEL,
       Arguments.createMap().apply { putString("id", id) },
     )
-    cardView?.setStatus("Switching model…", false)
+    cardView?.setStatus("Now using $label.", false)
+  }
+
+  /** A row in the dropdown was tapped: switch at once, then close it. */
+  override fun onModelMenuPick(id: String, label: String) {
+    onModelSelected(id, label)
+  }
+
+  override fun onModelMenuDismiss() {
+    hideModelMenu()
+  }
+
+  /**
+   * Show the model dropdown under the card header. It is a separate overlay
+   * window, so the card never resizes and the input keeps focus.
+   */
+  private fun showModelMenu(rows: List<Pair<String, String>>) {
+    hideModelMenu()
+    val bounds = screenBounds()
+    val cardWidth = cardParams?.width ?: dp(360)
+    val menuWidth = (cardWidth - dp(32)).coerceIn(dp(180), dp(420))
+    val view = OverlayModelMenuView(this, palette, this)
+    view.setModels(rows, modelLabel)
+    val params = WindowManager.LayoutParams(
+      menuWidth,
+      WindowManager.LayoutParams.WRAP_CONTENT,
+      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+        WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+      PixelFormat.TRANSLUCENT,
+    ).apply {
+      gravity = Gravity.TOP or Gravity.START
+      val cardLeft = ((bounds.width - cardWidth) / 2).coerceAtLeast(0)
+      x = (cardLeft + dp(16)).coerceIn(0, (bounds.width - menuWidth).coerceAtLeast(0))
+      val anchorY = cardView?.modelHeaderAnchorY() ?: (bounds.topInset + dp(150))
+      y = (anchorY + dp(6)).coerceIn(
+        bounds.topInset,
+        (bounds.height - bounds.bottomInset - dp(240)).coerceAtLeast(bounds.topInset),
+      )
+    }
+    try {
+      windowManager.addView(view, params)
+    } catch (_: Throwable) {
+      return
+    }
+    modelMenuView = view
+  }
+
+  private fun hideModelMenu() {
+    val view = modelMenuView
+    modelMenuView = null
+    if (view != null) {
+      runCatching { windowManager.removeView(view) }
+    }
   }
 
   /**
@@ -3293,6 +3420,7 @@ class FloatingAssistantService :
     snapAnimator?.cancel()
     snapAnimator = null
     hideQuickMenu()
+    hideModelMenu()
     hidePetPill(fade = false)
     hideCaption()
     hideCardWindow()
@@ -3302,6 +3430,7 @@ class FloatingAssistantService :
       bubble.listener = null
       bubble.stopAvatarAnimation()
       bubble.releaseAvatar()
+      forgetGeometry(bubble)
       runCatching { windowManager.removeView(bubble) }
     }
     bubbleView = null

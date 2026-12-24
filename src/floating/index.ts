@@ -13,6 +13,7 @@ export * from './overlayStyle';
 export * from './fuzzy';
 export * from './phoneAgent';
 export * from './allModels';
+export * from './modelMenu';
 export * from './providers';
 export * from './settings';
 export * from './providerStore';

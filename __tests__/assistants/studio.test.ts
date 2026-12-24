@@ -1,6 +1,8 @@
 import {
+  STUDIO_INITIAL_PANEL,
   describeStateSource,
   previewStudioManifest,
+  studioPanelAfterAction,
   type StudioPng,
 } from '../../src/assistants/studio';
 import {ASSISTANT_STATES} from '../../src/assistants/types';
@@ -16,6 +18,15 @@ function png(overrides: Partial<StudioPng> = {}): StudioPng {
     ...overrides,
   };
 }
+
+describe('Assistant Studio panels', () => {
+  test('the PNG creator stays closed until + Add Assistant', () => {
+    expect(STUDIO_INITIAL_PANEL).toBe('home');
+    expect(studioPanelAfterAction('import-zip')).toBe('home');
+    expect(studioPanelAfterAction('close')).toBe('home');
+    expect(studioPanelAfterAction('create-pngs')).toBe('creator');
+  });
+});
 
 describe('Assistant Studio preview', () => {
   test('needs an idle image before it can save', () => {

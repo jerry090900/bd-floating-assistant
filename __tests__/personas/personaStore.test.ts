@@ -27,6 +27,19 @@ describe('persona presets', () => {
     expect(DEFAULT_PERSONA_STATE.activeId).toBe('rem');
   });
 
+  test('the default Rem prompt keeps the Re:Zero maid and the assistant skills', () => {
+    const prompt = BUILT_IN_PRESETS[0].systemPrompt;
+    expect(prompt).toContain('Re:Zero');
+    expect(prompt).toContain('maid');
+    expect(prompt).toContain('polite');
+    expect(prompt).toContain('humble');
+    expect(prompt.toLowerCase()).toContain('summarize');
+    expect(prompt.toLowerCase()).toContain('timers');
+    expect(prompt.toLowerCase()).toContain('search the web');
+    expect(prompt).not.toContain('boastful');
+    expect(activeSystemPrompt(DEFAULT_PERSONA_STATE)).toBe(prompt);
+  });
+
   test('creates, renames and deletes a custom preset', () => {
     let state = addCustomPreset(DEFAULT_PERSONA_STATE, '  My style ', '  Be brief.  ', 42);
     expect(state.presets).toHaveLength(1);

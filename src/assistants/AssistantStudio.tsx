@@ -27,7 +27,9 @@ import {
 import {DEFAULT_ASSISTANT} from './defaults';
 import {assistantPackManager} from './manager';
 import {
+  STUDIO_INITIAL_PANEL,
   previewStudioManifest,
+  studioPanelAfterAction,
   type StudioPng,
   type StudioStateSource,
 } from './studio';
@@ -81,7 +83,10 @@ export function AssistantStudio({
   const [busy, setBusy] = useState(false);
   const [showLibrary, setShowLibrary] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
-  const [creatorOpen, setCreatorOpen] = useState(false);
+  // The 12-slot PNG grid stays closed until + Add Assistant -> Create From PNGs.
+  const [creatorOpen, setCreatorOpen] = useState(
+    STUDIO_INITIAL_PANEL === 'creator',
+  );
   const [advanced, setAdvanced] = useState(false);
   const [name, setName] = useState('');
   const [fpsText, setFpsText] = useState(String(ASSISTANT_DEFAULT_FPS));
@@ -300,7 +305,7 @@ export function AssistantStudio({
           testID="assistant-customize"
           accessibilityRole="button"
           accessibilityLabel="Customize the assistant"
-          onPress={() => setCreatorOpen(open => !open)}
+          onPress={() => setAddOpen(true)}
           style={[styles.smallButton, {borderColor: colors.primary}]}>
           <Text style={[styles.smallButtonText, {color: colors.primary}]}>
             Customize
@@ -404,7 +409,9 @@ export function AssistantStudio({
       </Pressable>
 
       {creatorOpen ? (
-        <View style={[styles.creator, {borderColor: colors.borderLight}]}>
+        <View
+          testID="assistant-png-creator"
+          style={[styles.creator, {borderColor: colors.borderLight}]}>
           <Text style={[styles.rowTitle, {color: colors.text}]}>
             Create From PNGs
           </Text>
@@ -427,7 +434,7 @@ export function AssistantStudio({
               },
             ]}
           />
-          <View style={styles.stateGrid}>
+          <View testID="assistant-state-grid" style={styles.stateGrid}>
             {ASSISTANT_STATES.map(state => {
               const image = states[state];
               return (
@@ -577,7 +584,7 @@ export function AssistantStudio({
               accessibilityLabel="Create From PNGs"
               onPress={() => {
                 setAddOpen(false);
-                setCreatorOpen(true);
+                setCreatorOpen(studioPanelAfterAction('create-pngs') === 'creator');
               }}
               style={[styles.actionRow, {borderColor: colors.borderLight}]}>
               <Text style={[styles.rowTitle, {color: colors.text}]}>

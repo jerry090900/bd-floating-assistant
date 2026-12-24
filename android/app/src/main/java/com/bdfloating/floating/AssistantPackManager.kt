@@ -41,6 +41,12 @@ object AssistantPackManager {
   private const val MAX_ZIP_BYTES = 128L * 1024L * 1024L
   private const val MAX_PICKED_ZIP_BYTES = 160L * 1024L * 1024L
 
+  /**
+   * Optional built-in pack. It is installed on the first launch but never
+   * becomes the active pack, so My Assistants lists Rem + BD Mini.
+   */
+  const val OPTIONAL_PACK_ID = "bd-mini"
+
   data class ZipOutcome(val ok: Boolean, val error: String?, val file: File?)
 
   private fun prefs(context: Context) =
@@ -118,7 +124,10 @@ object AssistantPackManager {
 
   fun deletePack(context: Context, rawId: String): Boolean {
     val id = rawId.trim()
-    if (!AssistantPackFormat.isValidSlug(id) || id == AssistantPackFormat.DEFAULT_PACK_ID) {
+    if (!AssistantPackFormat.isValidSlug(id) ||
+      id == AssistantPackFormat.DEFAULT_PACK_ID ||
+      id == OPTIONAL_PACK_ID
+    ) {
       return false
     }
     val dir = packDir(context, id)
@@ -321,6 +330,7 @@ object AssistantPackManager {
     )
     if (existing.manifest != null) {
       migrateLegacyPets(context)
+      ensureBundledBdMini(context)
       if (activePackId(context).isEmpty()) {
         saveActive(context, AssistantPackFormat.DEFAULT_PACK_ID)
       }
@@ -362,6 +372,53 @@ object AssistantPackManager {
       staging.deleteRecursively()
     }
     migrateLegacyPets(context)
+    ensureBundledBdMini(context)
+  }
+
+  /**
+   * Copy `assets/assistants/bd-mini/` into the library once. The pack is
+   * optional: this never changes the active pack, so Rem stays the default.
+   */
+  @Synchronized
+  fun ensureBundledBdMini(context: Context) {
+    val target = packDir(context, OPTIONAL_PACK_ID)
+    val existing = AssistantPackFormat.validatePackDir(
+      File(target, "pack"),
+      OPTIONAL_PACK_ID,
+    )
+    if (existing.manifest != null) {
+      return
+    }
+    val staging = newStaging(context)
+    try {
+      if (!copyAssetTree(context, "assistants/$OPTIONAL_PACK_ID", staging)) {
+        return
+      }
+      val manifest = AssistantPackFormat.validatePackDir(
+        File(staging, "pack"),
+        OPTIONAL_PACK_ID,
+      ).manifest ?: return
+      val storeFile = File(staging, "store.json")
+      if (!storeFile.isFile) {
+        writeAtomic(
+          storeFile,
+          AssistantPackFormat.buildStoreJson(
+            OPTIONAL_PACK_ID,
+            manifest.name,
+            manifest.version,
+            AssistantPackFormat.Bonding(),
+          ).toString(2),
+        )
+      }
+      if (!File(staging, "README.md").isFile) {
+        writeAtomic(File(staging, "README.md"), AssistantPackFormat.buildReadme(manifest))
+      }
+      atomicInstall(target, staging)
+    } catch (_: Throwable) {
+      // The optional pack is best effort; Rem still works.
+    } finally {
+      staging.deleteRecursively()
+    }
   }
 
   /** Recursively copy one asset folder into `target`. */
