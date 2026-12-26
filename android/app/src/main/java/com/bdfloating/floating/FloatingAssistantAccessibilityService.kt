@@ -44,6 +44,7 @@ class FloatingAssistantAccessibilityService : AccessibilityService() {
         AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
       runCatching { serviceInfo = info }
     }
+    FloatingDebugLog.log("[AGENT]", "accessibility service connected")
   }
 
   override fun onDestroy() {
@@ -51,6 +52,7 @@ class FloatingAssistantAccessibilityService : AccessibilityService() {
       instance = null
     }
     lastElements = emptyMap()
+    FloatingDebugLog.log("[AGENT]", "accessibility service stopped")
     super.onDestroy()
   }
 

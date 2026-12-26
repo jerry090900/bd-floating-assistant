@@ -269,16 +269,30 @@ class OverlayBubbleView(context: Context) : View(context) {
     recycleAvatarDrawable(old)
     spriteRenderer?.release()
     spriteRenderer = null
-    if (overlayMode == MODE_CHARACTER && assistantPackDir != null) {
+    val packDir = assistantPackDir
+    if (overlayMode == MODE_CHARACTER && packDir != null) {
       // Only the active state's sheet is decoded (max 256 px per frame).
-      spriteRenderer = AssistantSpriteRenderer(assistantPackDir).also {
+      spriteRenderer = AssistantSpriteRenderer(packDir).also {
         it.setState(assistantState)
+      }
+      if (spriteRenderer?.hasFrames() == true) {
+        FloatingDebugLog.log("[OVERLAY]", "sprite sheet loaded: $assistantState")
+      } else {
+        // The pack folder exists but the sheet did not decode: this is the
+        // usual reason "Rem looks wrong".
+        FloatingDebugLog.log(
+          "[OVERLAY]",
+          "sprite fallback for state=$assistantState dir=${packDir.name}",
+        )
       }
     } else {
       avatarDrawable = FloatingAssistantAvatar.loadCustomBubbleDrawable(
         context,
         FloatingAssistantAvatar.CUSTOM_BUBBLE_PX,
       )
+      if (overlayMode == MODE_CHARACTER) {
+        FloatingDebugLog.log("[OVERLAY]", "character mode has no pack dir; drawn bubble")
+      }
     }
     if (isAttachedToWindow && visibility == View.VISIBLE) {
       startAvatarAnimation()

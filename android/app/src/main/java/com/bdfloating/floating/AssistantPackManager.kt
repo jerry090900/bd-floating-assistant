@@ -329,6 +329,7 @@ object AssistantPackManager {
       AssistantPackFormat.DEFAULT_PACK_ID,
     )
     if (existing.manifest != null) {
+      FloatingDebugLog.log("[PACK]", "Rem pack already installed and valid")
       migrateLegacyPets(context)
       ensureBundledBdMini(context)
       if (activePackId(context).isEmpty()) {
@@ -340,6 +341,7 @@ object AssistantPackManager {
     try {
       val copied = copyAssetTree(context, "assistants/${AssistantPackFormat.DEFAULT_PACK_ID}", staging)
       if (!copied) {
+        FloatingDebugLog.log("[PACK]", "Rem asset copy failed")
         return
       }
       val packFolder = File(staging, "pack")
@@ -347,7 +349,11 @@ object AssistantPackManager {
         packFolder,
         AssistantPackFormat.DEFAULT_PACK_ID,
       )
-      val manifest = validation.manifest ?: return
+      val manifest = validation.manifest
+      if (manifest == null) {
+        FloatingDebugLog.log("[PACK]", "Rem pack validation failed")
+        return
+      }
       val storeFile = File(staging, "store.json")
       if (!storeFile.isFile) {
         writeAtomic(
@@ -365,9 +371,13 @@ object AssistantPackManager {
       }
       if (atomicInstall(target, staging)) {
         saveActive(context, AssistantPackFormat.DEFAULT_PACK_ID)
+        FloatingDebugLog.log("[PACK]", "Rem pack installed from assets")
+      } else {
+        FloatingDebugLog.log("[PACK]", "Rem pack install failed")
       }
     } catch (_: Throwable) {
       // The bubble still works with the drawn styles.
+      FloatingDebugLog.log("[PACK]", "Rem pack setup threw; drawn styles stay")
     } finally {
       staging.deleteRecursively()
     }
@@ -392,12 +402,17 @@ object AssistantPackManager {
     val staging = newStaging(context)
     try {
       if (!copyAssetTree(context, "assistants/$OPTIONAL_PACK_ID", staging)) {
+        FloatingDebugLog.log("[PACK]", "bd-mini asset copy failed")
         return
       }
       val manifest = AssistantPackFormat.validatePackDir(
         File(staging, "pack"),
         OPTIONAL_PACK_ID,
-      ).manifest ?: return
+      ).manifest
+      if (manifest == null) {
+        FloatingDebugLog.log("[PACK]", "bd-mini pack validation failed")
+        return
+      }
       val storeFile = File(staging, "store.json")
       if (!storeFile.isFile) {
         writeAtomic(
@@ -413,7 +428,9 @@ object AssistantPackManager {
       if (!File(staging, "README.md").isFile) {
         writeAtomic(File(staging, "README.md"), AssistantPackFormat.buildReadme(manifest))
       }
-      atomicInstall(target, staging)
+      if (atomicInstall(target, staging)) {
+        FloatingDebugLog.log("[PACK]", "bd-mini pack installed from assets (not active)")
+      }
     } catch (_: Throwable) {
       // The optional pack is best effort; Rem still works.
     } finally {

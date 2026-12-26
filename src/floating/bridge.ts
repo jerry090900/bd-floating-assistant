@@ -71,6 +71,9 @@ export interface FloatingAssistantNativeModule {
   prefillPrompt(prompt: string): void;
   getMemoryInfo(): Promise<MemoryInfo>;
   consumeSharedText(): Promise<string | null>;
+  appendDebugLog(lines: string[]): void;
+  clearDebugLog(): Promise<boolean>;
+  shareDebugLogFile(): Promise<boolean>;
 }
 
 export const FLOATING_EVENTS = {
@@ -467,6 +470,40 @@ export const floatingBridge = {
       return await native.getMemoryInfo();
     } catch {
       return { totalRamMb: 0, availRamMb: 0, lowMemory: false };
+    }
+  },
+
+  /** Mirror log lines into `filesDir/floating-debug.log` (Kotlin buffer). */
+  appendDebugLog(lines: string[]): void {
+    if (lines.length === 0) {
+      return;
+    }
+    getNative()?.appendDebugLog(lines);
+  },
+
+  /** Clear the native log buffer and empty the log file. */
+  async clearDebugLog(): Promise<boolean> {
+    const native = getNative();
+    if (!native) {
+      return false;
+    }
+    try {
+      return await native.clearDebugLog();
+    } catch {
+      return false;
+    }
+  },
+
+  /** Share `floating-debug.log` through the Android share sheet. */
+  async shareDebugLogFile(): Promise<boolean> {
+    const native = getNative();
+    if (!native) {
+      return false;
+    }
+    try {
+      return await native.shareDebugLogFile();
+    } catch {
+      return false;
     }
   },
 

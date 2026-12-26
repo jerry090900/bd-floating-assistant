@@ -73,6 +73,13 @@ import {
 } from './src/floating/webSearchPrefs';
 import { AssistantStudio } from './src/assistants/AssistantStudio';
 import {
+  DebugLogsScreen,
+  attachDebugLogSink,
+  createNativeDebugSink,
+  debugLog,
+  installDebugConsole,
+} from './src/debug';
+import {
   DEFAULT_PERSONA_STATE,
   allPresets,
   buildPersonaStateBackup,
@@ -210,6 +217,7 @@ function ControlScreen(): React.JSX.Element {
   const setStatusMessage = useFloatingStore(state => state.setStatusMessage);
   const colors = getFloatingColors(themeMode);
 
+  const [debugOpen, setDebugOpen] = useState(false);
   const [noteInput, setNoteInput] = useState('');
   const [webSearch, setWebSearch] = useState<WebSearchPrefs>(
     DEFAULT_WEB_SEARCH_PREFS,
@@ -251,6 +259,17 @@ function ControlScreen(): React.JSX.Element {
       setStatusMessage('Shared text ready. Pick a quick action.');
     }
   }, [setStatusMessage]);
+
+  // Debug logging runs in release builds too: the log viewer is always
+  // reachable, and secrets are redacted before they reach the file.
+  useEffect(() => {
+    attachDebugLogSink(createNativeDebugSink());
+    debugLog('[BOOT]', 'BD Floating Assistant UI mounted');
+    const uninstallConsole = installDebugConsole();
+    return () => {
+      uninstallConsole();
+    };
+  }, []);
 
   useEffect(() => {
     const host = connectFloatingHost();
@@ -679,6 +698,28 @@ function ControlScreen(): React.JSX.Element {
             style={[styles.noteBody, { color: colors.textSecondary }]}>
             {banner.body}
           </Text>
+        </View>
+
+        <View
+          style={[
+            styles.card,
+            { backgroundColor: colors.surface, borderColor: colors.border },
+          ]}>
+          <Text style={[styles.cardTitle, { color: colors.text }]}>
+            Diagnostics
+          </Text>
+          <Text style={[styles.caption, { color: colors.textMuted }]}>
+            Open the on-device log to see why the bubble, a pack or a model
+            failed. Logs stay on this phone until you share them.
+          </Text>
+          <View style={styles.buttonGap} />
+          <ActionButton
+            testID="open-debug-logs"
+            label="Debug Logs"
+            onPress={() => setDebugOpen(true)}
+            colors={colors}
+            variant="secondary"
+          />
         </View>
 
         <AssistantStudio
@@ -1567,6 +1608,28 @@ function ControlScreen(): React.JSX.Element {
           </Text>
         </View>
       </ScrollView>
+      {debugOpen ? (
+        <View
+          style={[
+            styles.debugOverlay,
+            {
+              backgroundColor: colors.background,
+              paddingTop: topInset + FLOATING_SPACING.md,
+              paddingBottom: insets.bottom + FLOATING_SPACING.md,
+              paddingHorizontal: FLOATING_SPACING.md,
+            },
+          ]}>
+          <DebugLogsScreen
+            colors={colors}
+            onClose={() => setDebugOpen(false)}
+            actions={{
+              copy: (text: string) => floatingBridge.writeClipboard(text),
+              shareFile: () => floatingBridge.shareDebugLogFile(),
+              clearFile: () => floatingBridge.clearDebugLog(),
+            }}
+          />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -1766,6 +1829,9 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 20,
     marginTop: FLOATING_SPACING.sm,
+  },
+  debugOverlay: {
+    ...StyleSheet.absoluteFillObject,
   },
   personaPromptInput: {
     minHeight: 90,

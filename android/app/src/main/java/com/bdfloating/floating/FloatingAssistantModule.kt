@@ -25,6 +25,7 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.WritableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.facebook.react.modules.core.PermissionAwareActivity
@@ -82,12 +83,21 @@ class FloatingAssistantModule(
   override fun initialize() {
     super.initialize()
     FloatingAssistantService.eventSink = { name, params -> emitEvent(name, params) }
+    FloatingDebugLog.init(reactContext)
+    // Native overlay lines reach JS only while the app is open.
+    FloatingDebugLog.sink = { line ->
+      emitEvent(
+        "FloatingAssistantDebugLog",
+        Arguments.createMap().apply { putString("line", line) },
+      )
+    }
     reactContext.addActivityEventListener(activityListener)
   }
 
   override fun invalidate() {
     reactContext.removeActivityEventListener(activityListener)
     FloatingAssistantService.eventSink = null
+    FloatingDebugLog.sink = null
     networkClient.shutdown()
     storageExecutor.shutdownNow()
     super.invalidate()
@@ -1236,6 +1246,74 @@ class FloatingAssistantModule(
       true
     } catch (_: Throwable) {
       false
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Debug log (src/debug/)
+  // ---------------------------------------------------------------------------
+
+  /** Mirror JS log lines into the shared `floating-debug.log` file. */
+  @ReactMethod
+  fun appendDebugLog(lines: ReadableArray?, promise: Promise) {
+    FloatingDebugLog.init(reactContext)
+    var stored = 0
+    val count = lines?.size() ?: 0
+    for (index in 0 until count) {
+      val line = runCatching { lines?.getString(index) }.getOrNull() ?: continue
+      if (line.isNotBlank()) {
+        FloatingDebugLog.appendRaw(line)
+        stored += 1
+      }
+    }
+    promise.resolve(stored)
+  }
+
+  @ReactMethod
+  fun clearDebugLog(promise: Promise) {
+    FloatingDebugLog.clear()
+    promise.resolve(true)
+  }
+
+  /** Share `floating-debug.log` through the system share sheet. */
+  @ReactMethod
+  fun shareDebugLogFile(promise: Promise) {
+    val file = FloatingDebugLog.logFile()
+    if (file == null || !file.isFile) {
+      promise.resolve(false)
+      return
+    }
+    val activity = reactContext.currentActivity
+    if (activity == null) {
+      promise.resolve(false)
+      return
+    }
+    mainHandler.post {
+      val shared = runCatching {
+        val uri = FileProvider.getUriForFile(
+          reactContext,
+          "${reactContext.packageName}.assistantfiles",
+          file,
+        )
+        val send = Intent(Intent.ACTION_SEND).apply {
+          type = "text/plain"
+          putExtra(Intent.EXTRA_STREAM, uri)
+          putExtra(Intent.EXTRA_SUBJECT, FloatingDebugLog.FILE_NAME)
+          clipData = ClipData.newUri(
+            reactContext.contentResolver,
+            FloatingDebugLog.FILE_NAME,
+            uri,
+          )
+          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        activity.startActivity(Intent.createChooser(send, "Share debug log"))
+        true
+      }.getOrDefault(false)
+      FloatingDebugLog.log(
+        "[DIAG]",
+        if (shared) "Debug log shared" else "Debug log share failed",
+      )
+      promise.resolve(shared)
     }
   }
 

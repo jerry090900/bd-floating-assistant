@@ -339,6 +339,8 @@ class FloatingAssistantService :
   override fun onCreate() {
     super.onCreate()
     instance = this
+    FloatingDebugLog.init(this)
+    FloatingDebugLog.log("[BOOT]", "Overlay service created")
     windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
     readBubbleAppearance()
     initAssistantPack()
@@ -628,6 +630,9 @@ class FloatingAssistantService :
 
   private val appliedGeometry = java.util.WeakHashMap<View, WindowGeometry>()
 
+  /** Last logged window size per view, so `[OVERLAY]` stays short. */
+  private val loggedWindowSize = java.util.WeakHashMap<View, String>()
+
   private fun geometryOf(params: WindowManager.LayoutParams): WindowGeometry =
     WindowGeometry(
       params.x,
@@ -643,6 +648,7 @@ class FloatingAssistantService :
   private fun forgetGeometry(view: View?) {
     if (view != null) {
       appliedGeometry.remove(view)
+      loggedWindowSize.remove(view)
     }
   }
 
@@ -655,6 +661,14 @@ class FloatingAssistantService :
     try {
       windowManager.updateViewLayout(view, params)
       appliedGeometry[view] = geometry
+      val size = "${params.width}x${params.height}"
+      if (loggedWindowSize[view] != size) {
+        loggedWindowSize[view] = size
+        FloatingDebugLog.log(
+          "[OVERLAY]",
+          "window ${params.width} x ${params.height} px at ${params.x},${params.y}",
+        )
+      }
     } catch (_: Throwable) {
       // View was already removed (for example during shutdown).
     }
@@ -2781,6 +2795,10 @@ class FloatingAssistantService :
       runCatching { AssistantPackManager.activatePack(this, AssistantPackFormat.DEFAULT_PACK_ID) }
     }
     refreshAssistantPack()
+    FloatingDebugLog.log(
+      "[PACK]",
+      "active pack=${runCatching { AssistantPackManager.activePackId(this) }.getOrDefault("")}",
+    )
   }
 
   private fun refreshAssistantPack() {
